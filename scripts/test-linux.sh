@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Bare runs execute ShellCheck plus the debian and alpine suites; named legs run
 # only those suites and skip ShellCheck. A bash-<major>.<minor> leg runs the
-# Alpine image on that Bash. CI also calls this with --no-build.
+# Alpine image on that Bash. The CI `test` matrix also calls this with --no-build.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" > /dev/null && pwd)"
