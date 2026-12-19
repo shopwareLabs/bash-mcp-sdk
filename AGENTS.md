@@ -42,7 +42,7 @@ Source of truth for one file, `lib/mcpserver_core.sh`, the Bash MCP server frame
 | `.github/workflows/ci.yml` | CI: a runner-native ShellCheck job over `lib`, `tests`, `scripts`, `.github/scripts`, and a container matrix of Debian, Alpine and one Alpine-on-`bash:<ver>` leg for each of Bash 5.1 and 5.3, no leg setting `continue-on-error` so a failing leg fails the workflow, running BATS through the script with a per-test timeout, images built with a GHCR cache |
 | `docker/` | The per-distro test images, one Dockerfile each; the base image and jq version are build args, and the Alpine Dockerfile serves the `bash:<ver>` legs by installing Bash only when its base has none |
 | `scripts/test-linux.sh` | Runs the BATS suite in the distro and `bash-<major>.<minor>` containers and ShellCheck in the `koalaman/shellcheck-alpine` image, locally; a `bash-*` leg refuses to run when its image's Bash is not the named version, and every run passes `BATS_TEST_TIMEOUT`; CI calls it with `--no-build` |
-| `.claude/extensions/software-writer/` | Project conventions delivered to the writing-code / writing-tests / writing-docs skills |
+| `.agents/extensions/software-writer/` | Project conventions delivered to the software-writer extension files |
 | `CHANGELOG.md` | Keep a Changelog record; an entry accompanies every released change |
 
 ## Scope

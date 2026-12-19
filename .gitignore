@@ -43,11 +43,10 @@ temp/
 CLAUDE.local.md
 AGENTS.local.md
 
-# Claude Code local config (but track project settings and skill extensions)
+# Claude Code local config (but track project settings and hook contexts)
 .claude/*
 !.claude/settings.json
 !.claude/hook-contexts/
-!.claude/extensions/
 
 # Claude Code MCP server configuration
 .mcp.json
