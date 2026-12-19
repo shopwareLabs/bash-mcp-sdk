@@ -165,7 +165,7 @@ With no wrapper, it normalizes a relative root against `$PWD`. It removes the ro
 
 While the call's `mktemp -d` runs, its command substitution ignores the four signals when the handler is installed. A signal there lets `mktemp` return the root path. The handler then removes it after the assignment.
 
-After the normal record write or a root-creation or `MCP_CALL_TMPDIR` failure return, `trap - INT TERM HUP PIPE` restores the dispatch shell's inherited dispositions. A later signal then takes the ordinary path. The handler therefore cannot see stale setup state during deferred replay. A caller driving `handle_tools_call` directly, and a nested dispatch, install no handler and record nothing at all.
+After the normal record write or a root-creation or `MCP_CALL_TMPDIR` failure return, `_mcp_restore_dispatch_signals` runs `trap - INT TERM HUP PIPE` and restores the dispatch shell's inherited dispositions. A later signal then takes the ordinary path. The handler therefore cannot see stale setup state during deferred replay. A caller driving `handle_tools_call` directly, and a nested dispatch, install no handler and record nothing at all.
 
 `_kill_tool_group` rewrites the record as its tombstone, and writes it before it empties the group.
 

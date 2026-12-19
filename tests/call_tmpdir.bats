@@ -705,7 +705,7 @@ BODY
     assert_output ""
 }
 
-@test "_mcp_restore_dispatch_signals with the flag set restores the signal dispositions" {
+@test "_mcp_restore_dispatch_signals with the flag set restores the dispositions and resets the flag" {
     # shellcheck source=../lib/mcpserver_core.sh
     source "${REPO_ROOT}/lib/mcpserver_core.sh"
     restore_case() {
@@ -713,25 +713,35 @@ BODY
         trap ':' INT TERM HUP PIPE
         _mcp_restore_dispatch_signals || return 1
         trap -p INT TERM HUP PIPE
+        printf 'flag=%s\n' "${dispatch_signal_trapped}"
     }
 
     run restore_case
 
     assert_success
-    assert_output ""
+    assert_output "flag=0"
 }
 
-@test "_mcp_restore_dispatch_signals with the flag set resets dispatch_signal_trapped" {
+@test "_mcp_restore_dispatch_signals with the flag at 0 or unset leaves the traps and flag untouched" {
     # shellcheck source=../lib/mcpserver_core.sh
     source "${REPO_ROOT}/lib/mcpserver_core.sh"
-    restore_case() {
-        local dispatch_signal_trapped=1
+    untouched_case() {
+        if [[ "$1" == "set" ]]; then
+            local dispatch_signal_trapped=0
+        fi
+        trap ':' INT TERM HUP PIPE
         _mcp_restore_dispatch_signals || return 1
-        printf '%s\n' "${dispatch_signal_trapped}"
+        trap -p INT TERM HUP PIPE
+        printf 'flag=%s\n' "${dispatch_signal_trapped-<unset>}"
     }
 
-    run restore_case
-
+    run untouched_case set
     assert_success
-    assert_output "0"
+    assert_equal "$(grep -c . <<< "${output}")" 5
+    assert_line "flag=0"
+
+    run untouched_case unset
+    assert_success
+    assert_equal "$(grep -c . <<< "${output}")" 5
+    assert_line "flag=<unset>"
 }

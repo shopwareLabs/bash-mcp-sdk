@@ -425,18 +425,18 @@ _mcp_tool_text_response() {
 # Arguments:
 #   $1: request id, as JSON
 # Outputs:
-#   The error response line on stdout
+#   The response line on stdout
 # Returns:
 #   The status of create_error_response
 _mcp_cannot_read_configuration_response() {
     create_error_response "$1" -32603 "Cannot read server configuration: ${MCP_CONFIG_FILE}"
 }
 
-# Print the -32602 response for params that is not a JSON object.
+# Print the -32602 response for a params value that is not a JSON object.
 # Arguments:
 #   $1: request id, as JSON
 # Outputs:
-#   The error response line on stdout
+#   The response line on stdout
 # Returns:
 #   The status of create_error_response
 _mcp_invalid_params_object_response() {
@@ -454,6 +454,19 @@ _mcp_invalid_params_object_response() {
 #   The status of create_error_response
 _mcp_method_not_found_response() {
     create_error_response "$1" -32601 "Method not found: $2"
+}
+
+# Print the -32601 response for a tool name that is not declared or not
+# defined.
+# Arguments:
+#   $1: request id, as JSON
+#   $2: tool name
+# Outputs:
+#   The -32601 response line on stdout
+# Returns:
+#   The status of create_error_response
+_mcp_tool_not_found_response() {
+    create_error_response "$1" -32601 "Tool not found: $2"
 }
 
 # Answer initialize with protocolVersion, serverInfo and capabilities from
@@ -519,8 +532,7 @@ handle_tools_list() {
 }
 
 # Print the -32601 response for a method no handler answers, after logging it
-# as unknown. The default arm of process_request is its one caller;
-# _mcp_empty_discovery logs its own refusal.
+# as unknown. The default arm of process_request is its one caller.
 # Arguments:
 #   $1: request id, as JSON
 #   $2: method
@@ -1093,7 +1105,7 @@ _mcp_dispatch_signal() {
 }
 
 # Restore the inherited signal dispositions once the dispatch no longer needs
-# the handler that captured handle_tools_call's locals.
+# the handler that reads handle_tools_call's locals.
 # Globals:
 #   dispatch_signal_trapped: handle_tools_call's local flag, read and reset by
 #     dynamic scope; a value other than `1` leaves the traps untouched
@@ -1194,7 +1206,7 @@ handle_tools_call() {
     lookup_rc=0
     schema=$(_mcp_tool_schema "$tool_name") || lookup_rc=$?
     if [[ $lookup_rc -eq 2 ]]; then
-        create_error_response "$id" -32601 "Tool not found: $tool_name"
+        _mcp_tool_not_found_response "$id" "$tool_name"
         return
     fi
     if [[ $lookup_rc -ne 0 ]]; then
@@ -1208,7 +1220,7 @@ handle_tools_call() {
     # answer for a tool the server never defined.
     local func_name="tool_${tool_name}"
     if ! declare -F "$func_name" >/dev/null; then
-        create_error_response "$id" -32601 "Tool not found: $tool_name"
+        _mcp_tool_not_found_response "$id" "$tool_name"
         return
     fi
 

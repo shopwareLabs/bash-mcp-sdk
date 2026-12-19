@@ -4,7 +4,7 @@
 # optional fourth `data` parameter; also the internal response builders for the
 # fixed -32603, -32602 and -32601 messages.
 # Sources lib/mcpserver_core.sh directly. Consumers vendor that file verbatim, so
-# this suite covers the function wherever it is vendored.
+# this suite covers those functions wherever the file is vendored.
 bats_require_minimum_version 1.11.0
 
 load "${BATS_TEST_DIRNAME}/test_helper/common_setup"
@@ -73,7 +73,17 @@ setup() {
     assert_success
 }
 
+@test "_mcp_tool_not_found_response: builds one -32601 response naming the tool" {
+    run _mcp_tool_not_found_response 1 "missing"
+    assert_success
+    run jq -es 'length == 1 and .[0] == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Tool not found: missing"}}' <<< "${output}"
+    assert_success
+}
+
 @test "_mcp_method_not_found_response: adds no log line" {
+    log "ERROR" "control line"
+    run grep -q . "${MCP_LOG_FILE}"
+    assert_success
     : > "${MCP_LOG_FILE}"
     run _mcp_method_not_found_response 1 "resources/read"
     assert_success
