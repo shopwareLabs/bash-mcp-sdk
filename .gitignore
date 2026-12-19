@@ -60,3 +60,6 @@ AGENTS.local.md
 
 # ChunkHound code index database
 .chunkhound/
+
+# Pi project package installs (created by .pi/settings.json)
+.pi/npm/
