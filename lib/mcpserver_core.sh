@@ -74,9 +74,9 @@ _mcp_install_hint() {
     return 0
 }
 
-# Whether bash <major>.<minor> is at or above the 5.1 floor, for tests that
-# drive it from a table; a non-numeric or empty component reads as below the
-# floor. AGENTS.md §Pre-flight guards.
+# Whether bash <major>.<minor> is at or above the 5.1 floor, used by the
+# pre-flight guard and by tests that drive it from a table; a non-numeric or
+# empty component reads as below the floor. AGENTS.md §Pre-flight guards.
 # Arguments:
 #   $1: major version
 #   $2: minor version
@@ -273,9 +273,9 @@ log() {
     return 0
 }
 
-# Configure an additional log file from user config. Kept as a callable
-# surface for server scripts even though nothing in the SDK calls it and the
-# suites call it directly. Relative paths resolve against PROJECT_ROOT. The
+# Configure an additional log file from user config. Internal helper with no
+# SDK caller, kept for compatibility and called directly by the tests; not part
+# of the README API. Relative paths resolve against PROJECT_ROOT. The
 # parent-directory check stays because an absent parent would make every later
 # write to `MCP_EXTRA_LOG_FILE` fail.
 # Globals:
@@ -311,7 +311,7 @@ _configure_extra_log_file() {
 # Read one JSON document from a file and print it compact when it is a JSON
 # object; prints nothing and returns 1 otherwise. Only an object is usable to
 # its callers, which index the parsed result; a `null` or `false` document is
-# that same accident rather than a configuration. Never a fallback: each caller
+# not a configuration. Never a fallback: each caller
 # answers the failure instead of treating the configuration as empty. `jq -e`
 # is not used to decide the parse, because its exit status comes from the
 # truthiness of the output rather than from whether the input parsed.
@@ -426,7 +426,7 @@ _mcp_tool_text_response() {
 # Arguments:
 #   $1: request id, as JSON
 # Outputs:
-#   The response line on stdout; an ERROR log line on an unreadable config
+#   The response line on stdout; an INFO log line and, on an unreadable config, an ERROR log line
 # Returns:
 #   The status of the response builder
 handle_initialize() {
@@ -459,7 +459,7 @@ handle_initialize() {
 # Arguments:
 #   $1: request id, as JSON
 # Outputs:
-#   The response line on stdout; an ERROR log line on an unreadable list
+#   The response line on stdout; an INFO log line and, on an unreadable list, an ERROR log line
 # Returns:
 #   The status of the response builder
 handle_tools_list() {
@@ -502,13 +502,15 @@ _mcp_method_not_found() {
 # Answer a resources discovery request with an empty list when MCP_CONFIG_FILE
 # declares a `capabilities.resources` object; the checks, order and failure
 # answers are docs/server-contract.md §Empty resources discovery.
+# Globals:
+#   MCP_CONFIG_FILE: server configuration path
 # Arguments:
 #   $1: request id, as JSON
 #   $2: params, as JSON
 #   $3: method
 #   $4: empty result, as JSON
 # Outputs:
-#   The response line on stdout; ERROR and WARN log lines on refusal
+#   The response line on stdout; an INFO log line, and ERROR and WARN log lines on refusal
 # Returns:
 #   The status of the response builder
 _mcp_empty_discovery() {
@@ -597,6 +599,8 @@ handle_resources_templates_list() {
 # validates through it, so a name one of them treats as declared is never a
 # name the other cannot find. The iteration is `.tools[]?`, which also walks
 # an object's values, so `{"tools": {"k": {...}}}` declares the entries it holds.
+# Globals:
+#   MCP_TOOLS_LIST_FILE: tools list path
 # Arguments:
 #   $1: tool name
 # Outputs: the schema on status 0, and the caller's rejection message otherwise.
@@ -1063,6 +1067,9 @@ _mcp_dispatch_signal() {
 #   _MCP_SHUTDOWN_FLAG_FILE: touched when stdin reached EOF mid-call
 #   _MCP_IN_SERVER_LOOP: selects the in-loop await path
 #   _MCP_DEFERRED_LINES: requests queued while the tool ran
+#   _MCP_CANCELLED: 1 when the call was cancelled, else 0
+#   _MCP_CHILD_STATUS: the child's exit status
+#   _MCP_EOF_DRAIN: 1 when stdin reached EOF during the call
 # Arguments:
 #   $1: request id, as JSON
 #   $2: params, as JSON
@@ -2261,6 +2268,12 @@ process_request() {
 # FIFO would end the wait early and kill the group while the server is still
 # alive, and the only writer in this design never writes, so the read ends
 # only at EOF, once the last writer is gone.
+# Arguments:
+#   $1: file descriptor of the lifeline FIFO read end
+# Outputs:
+#   None
+# Returns:
+#   0
 _lifeline_sentinel() {
     local read_fd="$1"
 

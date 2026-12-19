@@ -1229,11 +1229,11 @@ _response_summary() {
 }
 
 @test "a direct set -e dispatch keeps running after a tool's failed step" {
-    # The body is single-quoted so the inner shell expands $1 and the JSON, not
-    # this one; shellcheck stops reading the `bash -c` script once the
+    # The body is single-quoted so the inner shell expands $1, not this one;
+    # the linter stops reading the `bash -c` script once the
     # `--separate-stderr` flag precedes it, and reports those quotes as a
     # mistake they are not.
-    # shellcheck disable=SC2016 # the single-quoted script expands $1 and the JSON inside bash -c, not in this shell.
+    # shellcheck disable=SC2016 # the single-quoted script expands $1 inside bash -c, not in this shell.
     run --separate-stderr bash -c '
         set -e
         source "$1"

@@ -77,9 +77,9 @@ A root that cannot be created, or a `tmp` that cannot, fails the call. The error
 
 Inside the wrapper, `_reset_tool_dispatch_state` runs first. The wrapper then exports `MCP_CALL_TMPDIR` and calls `_mcp_run_tool`.
 
-When `declare -F` finds `mcp_before_tool_call`, that function saves the shell options from `set +o` and `shopt -p`. It records `monitor` as off by `set +o`. It also saves the `ERR` trap then in force.
+When `declare -F` finds `mcp_before_tool_call`, `_mcp_run_tool` saves the shell options from `set +o` and `shopt -p`. It records `monitor` as off by `set +o`. It also saves the `ERR` trap then in force.
 
-The function creates `hook-running` and installs its own `ERR` trap. That trap turns errexit off when it fires in the `_mcp_run_tool` frame. It then runs the hook in a brace group redirected to `hook-output`. A brace group does not fork, so the hook's assignments, functions, working directory and `EXIT` trap stay in the wrapper's shell for the tool.
+`_mcp_run_tool` creates `hook-running` and installs its own `ERR` trap. That trap turns errexit off when it fires in the `_mcp_run_tool` frame. It then runs the hook in a brace group redirected to `hook-output`. A brace group does not fork, so the hook's assignments, functions, working directory and `EXIT` trap stay in the wrapper's shell for the tool.
 
 The hook is called as a plain statement, not as an `if` condition, because Bash ignores errexit in every function called from a condition. An errexit the hook turns on therefore stops it, and the wrapper ends before `hook-returned` is written.
 

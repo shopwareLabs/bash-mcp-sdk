@@ -102,7 +102,7 @@ jobs:
           docker run --rm -e REQUIRE_OLD_BASH=1 -v "$PWD:/repo:ro" -w /repo bash:${{ matrix.bash }} sh -c '
             set -eu
             apk add --no-cache bash jq >/dev/null
-            # /bin first makes `bash` resolve to the apk Bash.
+            # /bin first makes `bash` resolve to the apk Bash; BATS dies in setup() under the old one.
             export PATH=/bin:/usr/bin:/usr/local/bin
             old=$(/usr/local/bin/bash -c "printf %s \"\$BASH_VERSION\"")
             case "$old" in

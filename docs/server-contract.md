@@ -168,9 +168,9 @@ Bash ignores errexit inside a function called from an `if` condition, a `||` or 
 
 `run_mcp_server` calls `process_request` as a plain statement. A call that comes in over the server loop therefore honors the hook's errexit when the server script calls `run_mcp_server` as a plain statement too. A script that calls it as `run_mcp_server || exit 1` or `if ! run_mcp_server` puts the whole server loop in such a context. The hook's errexit then has no effect.
 
-A hook that installs its own `ERR` trap and then returns non-zero with errexit on is answered as a hook that ended the call. It is not answered as a refusal. With errexit off, that trap also runs once where the SDK calls the hook when the hook returns non-zero.
+A hook that installs its own `ERR` trap and then returns non-zero with errexit on is answered as a hook that ended the call. It is not answered as a refusal.
 
-What it prints appears in the refusal text. Both hold whether `errtrace` is on or off in the server script.
+With errexit off, that trap also runs once where the SDK calls the hook when the hook returns non-zero, and what it prints appears in the refusal text. Both cases hold whether `errtrace` is on or off in the server script.
 
 The hook runs under the same dispatch properties as a tool function. Those are errexit off, job control (`monitor`) off, stdin `/dev/null`, and inside the call's process group. A cancellation therefore stops a hook that blocks. A nested `handle_tools_call` or `process_request` made from inside a tool runs the hook again for the inner call.
 
