@@ -10,8 +10,6 @@ We aim to acknowledge reports within 5 business days and will coordinate a fix a
 
 ## DevSec Confirmation
 
-This section documents the security baseline for this repository, as required for legal and compliance review.
-
 **No automatic outbound network calls**
 The SDK operates locally: it reads JSON-RPC from stdin, writes responses to stdout, and invokes `jq`. It makes no outbound network calls, telemetry uploads, crash reports, or update checks.
 

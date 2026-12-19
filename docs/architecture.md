@@ -73,7 +73,7 @@ Before the spawn, `handle_tools_call` creates the call root with `mktemp -d` und
 | `hook-returned` | Nothing; present once the hook has returned, whatever its status | `_mcp_run_tool` |
 | `hook-refused` | Nothing; present once the hook has returned non-zero | `_mcp_run_tool` |
 
-A root that cannot be created, or a `tmp` that cannot, fails the call. The error is logged, whatever was created is removed, an `isError` result answers, and nothing is spawned. Each status is checked, so a failed `mktemp -d` never leaves a path relative to the working directory.
+A root that cannot be created, or a `tmp` that cannot, fails the call without spawning anything and removes whatever was created. The answer and log level are in `docs/server-contract.md` §Per-call files. Each status is checked, so a failed `mktemp -d` never leaves a path relative to the working directory.
 
 Inside the wrapper, `_reset_tool_dispatch_state` runs first. The wrapper then exports `MCP_CALL_TMPDIR` and calls `_mcp_run_tool`.
 
@@ -123,7 +123,7 @@ The process group is the containment boundary.
 
 Once a call is dispatched, its root is removed at these sites, each after the group has exited or been killed. `handle_tools_call` removes it once the wait has returned, for a call that was not cancelled. `_teardown_tool_call` removes it after its `_kill_tool_group`, which covers the cancelled call. `_server_teardown` removes the directory of the in-flight record's output path (§Shutdown).
 
-On a call dispatched under `run_mcp_server`, a signal that lands before a wrapper exists removes the root. That removal happens in the dispatch shell's `_mcp_dispatch_signal` handler. The handler never removes a root once a wrapper has started (§The in-flight record).
+On a call dispatched under `run_mcp_server`, a signal that lands before a wrapper exists removes the root (§The in-flight record).
 
 A call whose root or `tmp` cannot be created is never dispatched, and that path removes only the root it created. A server killed with `SIGKILL` reaches none of these sites.
 
@@ -131,7 +131,7 @@ Every site removes the root through `_mcp_remove_call_root`, which returns at on
 
 It runs `rm -rf` first. When the root survives, `find` without `-L` restores read, write and search permission on each directory that lacks one. The `-exec … \;` runs per directory, so each directory is fixed before `find` reads it. `rm -rf` then runs again.
 
-`-type d` matches no symlink, so the target of a symlink in the root keeps its mode. A root that still survives is logged at `WARN` with the captured errors, and the function returns 0. A removal failure does not change the call's outcome: a call that gets a response still gets it, and a cancelled call still gets none. Under `set -o posix` a failing command in the dispatch would otherwise end the server.
+`-type d` matches no symlink, so the target of a symlink in the root keeps its mode. A root that still survives is logged with the captured errors, and the function returns 0. `docs/server-contract.md` §Per-call files owns that log level and the call outcome. Under `set -o posix` a failing command in the dispatch would otherwise end the server.
 
 `_reset_tool_dispatch_state` runs inside the wrapper, ahead of the hook and the tool. It turns `monitor` off. The wrapper inherits the flag from the `set -m` in `handle_tools_call`. The restore after the hook would otherwise turn job control on.
 
@@ -209,7 +209,7 @@ No tombstone is written for the hook's group. The record names the call's group,
 
 ## Shutdown
 
-`run_mcp_server` installs `EXIT`, `INT`, `TERM`, `HUP` and `PIPE` traps. The four signal traps replace any handler already in place, and run `_mcp_teardown_on_signal` with the signal's own name. `EXIT` runs `_server_teardown`, which chains in the handler the caller had installed there rather than dropping it.
+`run_mcp_server` installs `EXIT`, `INT`, `TERM`, `HUP` and `PIPE` traps. The signal traps replace any handler already in place, and run `_mcp_teardown_on_signal` with the signal's own name. `EXIT` runs `_server_teardown`, which chains in the handler the caller had installed there rather than dropping it.
 
 That handler is captured in `run_mcp_server`, immediately before the traps are installed, and only where `BASHPID` equals `$$`. The direct call is the only shape that captures. A caller that isolates the call in a subshell keeps its handler in the parent. Chaining it from the subshell would run it in both shells.
 
@@ -237,7 +237,7 @@ That re-raise runs at the end of every pass, whether or not a signal trap drove 
 
 Bash runs a trap only between foreground commands, and that sets the two signal shapes apart. A signal to the server's pid alone during a dispatch takes effect when that dispatch returns. The in-flight call finishes first, and the teardown then finds the tool already reaped.
 
-A signal to the whole process group kills the dispatch subshell at once once the record is written. During call setup the dispatch shell runs `_mcp_dispatch_signal` instead. A signal that arrives while the call's `mktemp -d` runs is held until `mktemp` returns, because that command ignores the four signals. The command substitution returns, and the trap reaps a tool group that is still alive.
+A signal to the whole process group kills the dispatch subshell at once once the record is written. During call setup the dispatch shell runs `_mcp_dispatch_signal` instead (§The in-flight record). The trap reaps a tool group that is still alive.
 
 A server killed with `SIGKILL` runs no teardown, so its temporary files stay under `TMPDIR`. Those are the in-flight record (`mcp-inflight.*`), the lifeline directory (`mcp-lifeline.*`), a running call's root (`mcp-call.*`), the partial-line file (`mcp-partial.*`), and the shutdown flag (`mcp-shutdown.*`). The lifeline sentinel still kills the tool group; only the files are left behind.
 
