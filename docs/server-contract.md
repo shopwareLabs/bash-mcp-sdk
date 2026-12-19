@@ -43,9 +43,11 @@ A server opts in by putting a `capabilities.resources` member that is a JSON obj
 | `resources/list` | `{"resources":[]}` |
 | `resources/templates/list` | `{"resourceTemplates":[]}` |
 
-Request `params`, a `cursor` included, are ignored, and the result never carries a `nextCursor`. The empty answers exist so a host that probes these methods does not receive an error it may treat as fatal to the transport.
+The SDK echoes `capabilities` as configured and does not check its members, and it implements only the empty discovery above. A server should declare `"resources": {}` and not `subscribe` or `listChanged`: setting either to `true` advertises a feature the SDK does not implement, and `resources/subscribe` still answers `-32601`. A `resources` object with members still opts in.
 
-A configuration without such an object answers both methods `-32601 Method not found: <method>`, as any unknown method. That covers a missing `resources` member, a `resources` that is `null`, a boolean, a number, a string or an array, a missing or non-object `capabilities`, and a `resources` object anywhere but directly under the top-level `capabilities`. The file is read on every request. A file that cannot be read answers `-32603`, naming it, as `initialize` does.
+`params` must be a JSON object, and an absent `params` is read as `{}`. Any other type answers `-32602 Invalid params: expected an object`, the text a `tools/call` answers. An object with a `cursor` member, `null` included, answers `-32602 Invalid params: cursor is not valid: this server issues no cursor`, because the server never issues a cursor and so every cursor a client supplies is invalid. The result never carries a `nextCursor`. The empty answers exist so a host that probes these methods does not receive an error it may treat as fatal to the transport.
+
+A configuration without such an object answers both methods `-32601 Method not found: <method>`, as any unknown method, whatever the `params`: the opt-in check runs before the `params` checks. That covers a missing `resources` member, a `resources` that is `null`, a boolean, a number, a string or an array, a missing or non-object `capabilities`, and a `resources` object anywhere but directly under the top-level `capabilities`. The file is read on every request. A file that cannot be read answers `-32603`, naming it, as `initialize` does. When the SDK cannot evaluate the file's `capabilities`, because jq fails or prints anything but `true` or `false`, it answers the same `-32603`, never `-32601`.
 
 Nothing else of resources is implemented. `resources/read`, `resources/subscribe` and the prompts methods answer `-32601` whatever the configuration declares.
 

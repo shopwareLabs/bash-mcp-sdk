@@ -390,8 +390,9 @@ handle_tools_list() {
     create_response "$id" "$result"
 }
 
-# Print the -32601 response for a method the server does not answer: an unknown
-# method, or a resources discovery method the configuration does not opt into.
+# Print the -32601 response for a method no handler answers, after logging it
+# as unknown. The default arm of process_request is its one caller;
+# _mcp_empty_discovery logs its own refusal.
 # Args: $1 = request id, $2 = method
 _mcp_method_not_found() {
     local id="$1"
@@ -402,14 +403,25 @@ _mcp_method_not_found() {
 }
 
 # Answer a resources discovery request with an empty list when MCP_CONFIG_FILE
-# declares a `capabilities.resources` member that is a JSON object, and as an
-# unknown method (-32601) otherwise. The file is read per request, like
-# handle_initialize, and an unreadable file answers -32603.
-# Args: $1 = request id, $2 = method, $3 = the empty result, as JSON
+# declares a `capabilities.resources` member that is a JSON object. The checks
+# run in this order, and the first that fails answers:
+#   1. an unreadable file, or a capability check that fails or prints anything
+#      but `true` or `false`: -32603;
+#   2. no such object: -32601 `Method not found: <method>`, the answer of an
+#      unknown method, logged as a refusal because the method is known;
+#   3. `params` that is not an object: -32602 `Invalid params: expected an
+#      object`, the text handle_tools_call answers;
+#   4. `params` with a `cursor` member: -32602, because this server never
+#      issues a cursor, so every cursor a client supplies is invalid.
+# The file is read per request, like handle_initialize, so the opt-in is
+# checked first and a server that has not opted in answers -32601 whatever the
+# params.
+# Args: $1 = request id, $2 = params, as JSON, $3 = method, $4 = the empty result, as JSON
 _mcp_empty_discovery() {
     local id="$1"
-    local method="$2"
-    local result="$3"
+    local params="$2"
+    local method="$3"
+    local result="$4"
 
     log "INFO" "Handling ${method} request"
 
@@ -419,36 +431,58 @@ _mcp_empty_discovery() {
         return
     fi
 
-    # A failed jq is answered, never read as "not declared": that would answer
-    # -32601 for a server whose configuration could not be checked.
-    local declared
-    if ! declared=$(printf '%s' "$config" | jq -r '(.capabilities | type) == "object" and (.capabilities.resources | type) == "object"'); then
-        log "ERROR" "Cannot read capabilities from: ${MCP_CONFIG_FILE}"
+    # Only the exact outputs `true` and `false` are an answer. A failed jq, or
+    # one that exits 0 with anything else, is answered -32603 and never read as
+    # "not declared", which would answer -32601 for a server whose
+    # configuration could not be checked.
+    local declared jq_rc=0
+    declared=$(printf '%s' "$config" | jq -r '(.capabilities | type) == "object" and (.capabilities.resources | type) == "object"' 2>/dev/null) || jq_rc=$?
+    if [[ $jq_rc -ne 0 || ( "$declared" != "true" && "$declared" != "false" ) ]]; then
+        log "ERROR" "Cannot read capabilities from: ${MCP_CONFIG_FILE} (jq status ${jq_rc}, output: ${declared})"
         create_error_response "$id" -32603 "Cannot read server configuration: ${MCP_CONFIG_FILE}"
         return
     fi
 
-    if [[ "$declared" != "true" ]]; then
-        _mcp_method_not_found "$id" "$method"
+    if [[ "$declared" == "false" ]]; then
+        log "WARN" "${method} refused: capabilities.resources is not declared in ${MCP_CONFIG_FILE}"
+        create_error_response "$id" -32601 "Method not found: $method"
         return
     fi
+
+    # A jq that failed on `params` leaves the state empty, which fails closed as
+    # not an object, as in handle_tools_call; the `||` keeps that failure from
+    # ending the server under errexit.
+    local params_state
+    params_state=$(printf '%s\n' "$params" | jq -r 'if type != "object" then "not-object" elif has("cursor") then "cursor" else "ok" end' 2>/dev/null) || params_state=""
+    case "$params_state" in
+        ok) ;;
+        cursor)
+            log "ERROR" "${method} params carries a cursor; this server issues none"
+            create_error_response "$id" -32602 "Invalid params: cursor is not valid: this server issues no cursor"
+            return
+            ;;
+        *)
+            log "ERROR" "${method} params is not a JSON object"
+            create_error_response "$id" -32602 "Invalid params: expected an object"
+            return
+            ;;
+    esac
 
     create_response "$id" "$result"
 }
 
-# Answer resources/list with `{"resources":[]}`; the opt-in rule and the error
-# answers are _mcp_empty_discovery's. Request params, a cursor included, are
-# ignored.
-# Args: $1 = request id
+# Answer resources/list with `{"resources":[]}`; the opt-in rule, the params
+# rules and the error answers are _mcp_empty_discovery's.
+# Args: $1 = request id, $2 = params, as JSON
 handle_resources_list() {
-    _mcp_empty_discovery "$1" "resources/list" '{"resources":[]}'
+    _mcp_empty_discovery "$1" "$2" "resources/list" '{"resources":[]}'
 }
 
-# Answer resources/templates/list with `{"resourceTemplates":[]}` under the same
-# rule and the same ignored params as handle_resources_list.
-# Args: $1 = request id
+# Answer resources/templates/list with `{"resourceTemplates":[]}` under the
+# same rules as handle_resources_list.
+# Args: $1 = request id, $2 = params, as JSON
 handle_resources_templates_list() {
-    _mcp_empty_discovery "$1" "resources/templates/list" '{"resourceTemplates":[]}'
+    _mcp_empty_discovery "$1" "$2" "resources/templates/list" '{"resourceTemplates":[]}'
 }
 
 # Look up a tool's entry in the tools list and print its inputSchema, compact.
@@ -1935,10 +1969,10 @@ process_request() {
             handle_tools_call "$id" "$params"
             ;;
         "resources/list")
-            handle_resources_list "$id"
+            handle_resources_list "$id" "$params"
             ;;
         "resources/templates/list")
-            handle_resources_templates_list "$id"
+            handle_resources_templates_list "$id" "$params"
             ;;
         "ping")
             create_response "$id" '{}'
