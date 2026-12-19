@@ -428,11 +428,14 @@ _assert_signal_cleans_setup() {
 }
 
 # The mkdir that creates MCP_CALL_TMPDIR runs after the root exists and before
-# the wrapper starts. Every other mkdir passes through to the real one.
+# the wrapper starts. Every other mkdir passes through to the real one. The
+# stub's `sleep 30` is a bounded latch killed by the group signal, not an
+# assertion clock: it sits below the BATS test timeout, so a handler that fails
+# to kill it still fails the test instead of hanging it.
 _stall_call_tmpdir_mkdir() {
     local real_mkdir marker="$1"
     real_mkdir="$(command -v mkdir)"
-    put_stub_on_path mkdir "$(printf 'case "$*" in\n  *mcp-call.*/tmp*)\n    echo blocked > %q\n    sleep 30\n    ;;\n  *)\n    exec %q "$@"\n    ;;\nesac' "${marker}" "${real_mkdir}")"
+    put_stub_on_path mkdir "$(printf 'case "$*" in\n  *mcp-call*)\n    echo blocked > %q\n    sleep 30\n    ;;\n  *)\n    exec %q "$@"\n    ;;\nesac' "${marker}" "${real_mkdir}")"
 }
 
 _signal_between_root_and_spawn() {
@@ -499,6 +502,77 @@ _signal_between_root_and_spawn() {
     assert_success
 }
 
+@test "SIGTERM during mktemp with a relative TMPDIR removes the root it returns" {
+    _setup_signal_server
+    # The server runs from BATS_TEST_TMPDIR with TMPDIR=tmp, so mktemp returns a
+    # relative root and the dispatch must normalize it against its working
+    # directory before the record and the teardown use it.
+    export TMPDIR="tmp"
+    mkdir -p "${BATS_TEST_TMPDIR}/tmp"
+    cd "${BATS_TEST_TMPDIR}"
+    local real_mktemp marker release
+    real_mktemp="$(command -v mktemp)"
+    marker="${BATS_TEST_TMPDIR}/mktemp.blocked"
+    release="${BATS_TEST_TMPDIR}/mktemp.release"
+    # shellcheck disable=SC2016 # the stub is run by /bin/sh, so its "$@" and "$?" stay literal here.
+    put_stub_on_path mktemp "$(printf 'case "$*" in\n  *mcp-call.*)\n    path=$(%q "$@") || exit $?\n    echo blocked > %q\n    while [ ! -e %q ]; do sleep 0.1; done\n    printf "%%s\\n" "$path"\n    ;;\n  *)\n    exec %q "$@"\n    ;;\nesac' "${real_mktemp}" "${marker}" "${release}" "${real_mktemp}")"
+
+    mcp_start_server_isolated "${SETUP_SIGNAL_SERVER}"
+    mcp_send "$(mcp_tools_call_request 805 trivial '{}')"
+    run mcp_wait_for_file "${marker}" 5
+    assert_success
+    run mcp_wait_for_call_roots "${BATS_TEST_TMPDIR}/tmp" 1 5
+    assert_success
+
+    kill -TERM -- "-${MCP_SERVER_PGID}" 2>/dev/null || true
+    # The server must still be running: the signal is held until mktemp returns.
+    run kill -0 "${MCP_SERVER_PID}"
+    assert_success
+    : > "${release}"
+
+    run mcp_wait_for_exit "${MCP_SERVER_PID}" 5
+    assert_success
+    run mcp_wait_for_server_procs "${SETUP_SIGNAL_SERVER}" exact 0 5
+    assert_success
+    run mcp_wait_for_call_roots "${BATS_TEST_TMPDIR}/tmp" 0 5
+    assert_success
+}
+
+@test "SIGTERM during a failing mktemp leaves no call root and logs no refusal" {
+    _setup_signal_server
+    # A failed mktemp writes its error text into call_root rather than a path.
+    # The dispatch must treat that text as no root; a refusal log would mean it
+    # aimed a removal at a path derived from the error text.
+    local real_mktemp marker release
+    real_mktemp="$(command -v mktemp)"
+    marker="${BATS_TEST_TMPDIR}/mktemp.blocked"
+    release="${BATS_TEST_TMPDIR}/mktemp.release"
+    # shellcheck disable=SC2016 # the stub is run by /bin/sh, so its "$@" stay literal here.
+    put_stub_on_path mktemp "$(printf 'case "$*" in\n  *mcp-call.*)\n    echo blocked > %q\n    while [ ! -e %q ]; do sleep 0.1; done\n    printf "mktemp: failed to create directory via template\\n" >&2\n    exit 1\n    ;;\n  *)\n    exec %q "$@"\n    ;;\nesac' "${marker}" "${release}" "${real_mktemp}")"
+
+    mcp_start_server_isolated "${SETUP_SIGNAL_SERVER}"
+    mcp_send "$(mcp_tools_call_request 806 trivial '{}')"
+    run mcp_wait_for_file "${marker}" 5
+    assert_success
+
+    kill -TERM -- "-${MCP_SERVER_PGID}" 2>/dev/null || true
+    # The server must still be running: the signal is held until mktemp returns.
+    run kill -0 "${MCP_SERVER_PID}"
+    assert_success
+    : > "${release}"
+
+    run mcp_wait_for_exit "${MCP_SERVER_PID}" 5
+    assert_success
+    run mcp_wait_for_server_procs "${SETUP_SIGNAL_SERVER}" exact 0 5
+    assert_success
+    run mcp_wait_for_call_roots "${TMPDIR}" 0 5
+    assert_success
+    # The server log is guaranteed here: startup and the dispatch both log. A
+    # failed mktemp leaves no call root, so no refusal about one may be logged.
+    run grep -c "not a call root" "${MCP_LOG_FILE}"
+    assert_output "0"
+}
+
 @test "SIGTERM between root creation and wrapper spawn of a replayed deferred call leaves no call root behind" {
     _setup_signal_server
     local real_mkdir marker armed
@@ -506,7 +580,8 @@ _signal_between_root_and_spawn() {
     marker="${BATS_TEST_TMPDIR}/mkdir.blocked"
     armed="${BATS_TEST_TMPDIR}/mkdir.armed"
     # Pass through until armed, so only the replayed call stalls.
-    put_stub_on_path mkdir "$(printf 'case "$*" in\n  *mcp-call.*/tmp*)\n    if [ -e %q ]; then\n      echo blocked > %q\n      sleep 30\n    fi\n    ;;\nesac\nexec %q "$@"' "${armed}" "${marker}" "${real_mkdir}")"
+    # The stub's sleep 30 is the same bounded latch as _stall_call_tmpdir_mkdir.
+    put_stub_on_path mkdir "$(printf 'case "$*" in\n  *mcp-call*)\n    if [ -e %q ]; then\n      echo blocked > %q\n      sleep 30\n    fi\n    ;;\nesac\nexec %q "$@"' "${armed}" "${marker}" "${real_mkdir}")"
 
     mcp_start_server_isolated "${SETUP_SIGNAL_SERVER}"
     mcp_send "$(mcp_tools_call_request 803 gated '{}')"

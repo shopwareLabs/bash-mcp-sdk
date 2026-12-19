@@ -74,6 +74,11 @@ _serve() {
     mcp_assert_tool_result "${output}" 3 true "Missing required parameter(s): name."
 }
 
+# The grep below is the exhaustive structural boundary check on the shipped
+# artifact: it catches a source or . command in any branch, including one no
+# test executes. The three standalone server tests above cover the executed
+# paths; the grep complements them and is not a substitute for that behavior
+# coverage.
 @test "mcpserver_core.sh holds no source or . command in the forms the grep recognizes" {
     # A source or `.` at the start of a line, after &&, || or ;, or after then,
     # do, if, elif, while, until, `!`, builtin or eval. Past the line start a `.` counts only before a quote,

@@ -183,22 +183,26 @@ _assert_predicate_returns_1() {
     assert_stderr --partial "package manager"
 }
 
-@test "the distro-package warning is specific to the below-floor refusal" {
+@test "the below-floor jq refusal carries the distribution-package warning" {
     # A bookworm box ships jq 1.6, so `apt-get install jq` reports it already
     # newest and the refusal repeats. The operator has to be told the distro
-    # package can itself be the problem — but only on the floor refusal, where
-    # that is true, not on the absent one, where installing is the fix.
+    # package can itself be the problem, and that is true only on the floor
+    # refusal, where the installed package is what sits below the floor.
     put_stub_on_path jq 'printf "jq-1.6\n"'
     _source_core_with_path "${PATH}"
     assert_failure
     assert_stderr --partial "a distribution package may itself sit below the floor"
+}
 
+@test "the absent-jq refusal does not carry the distribution-package warning" {
+    # On the absent refusal installing the package is the fix, so the
+    # distro-package warning would misdirect the operator. The absent refusal
+    # is what ran, making the missing warning its omission rather than a
+    # refusal that never happened.
     local empty="${BATS_TEST_TMPDIR}/empty-absent"
     mkdir -p "${empty}"
     _source_core_with_path "${empty}"
     assert_failure
-    # The absent refusal is what ran, so the missing warning below is its
-    # omission rather than a refusal that never happened.
     assert_stderr --partial "jq was not found on PATH"
     refute_stderr --partial "may itself sit below the floor"
 }
@@ -312,7 +316,7 @@ _assert_predicate_returns_1() {
 
 @test "the hint falls back to a generic line on an unrecognized platform" {
     put_stub_on_path jq 'printf "jq-1.6\n"'
-    put_stub_on_path uname 'printf "Plan9\n"'
+    put_stub_on_path uname 'printf "FreeBSD\n"'
 
     _source_core_with_path "$(stub_bin_dir)"
     assert_failure

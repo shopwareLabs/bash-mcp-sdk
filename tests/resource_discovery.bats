@@ -372,10 +372,14 @@ _assert_discovery_invalid_params() {
     _assert_answer 2 resources/templates/list "$(_configuration_error_line 2)"
 }
 
+# A valid configuration object cannot make the production capability check reach
+# these defensive branches: real jq exits 0 printing true or false for it. The
+# stubs below inject the observed jq failure or odd output at the process
+# boundary, while the real jq binary generates the values.
 @test "run_mcp_server: both discovery methods answer -32603, not -32601, when jq fails on the capability check" {
     local real_jq
     real_jq="$(command -v jq)"
-    put_stub_on_path jq "case \"\$*\" in *capabilities*) exit 5 ;; esac
+    put_stub_on_path jq "case \"\$*\" in *capabilities*) printf '{' | '${real_jq}' . >/dev/null 2>&1; exit \$? ;; esac
 exec '${real_jq}' \"\$@\""
     _start_server_with_config '{"capabilities": {"resources": {}}}'
 
@@ -389,7 +393,7 @@ exec '${real_jq}' \"\$@\""
 @test "run_mcp_server: both discovery methods answer -32603, not -32601, when jq exits 0 printing neither true nor false" {
     local real_jq
     real_jq="$(command -v jq)"
-    put_stub_on_path jq "case \"\$*\" in *capabilities*) echo maybe; exit 0 ;; esac
+    put_stub_on_path jq "case \"\$*\" in *capabilities*) '${real_jq}' -rn '\"maybe\"'; exit \$? ;; esac
 exec '${real_jq}' \"\$@\""
     _start_server_with_config '{"capabilities": {"resources": {}}}'
 
@@ -403,7 +407,7 @@ exec '${real_jq}' \"\$@\""
 @test "run_mcp_server: both discovery methods answer -32603, not -32601, when jq exits 0 printing nothing" {
     local real_jq
     real_jq="$(command -v jq)"
-    put_stub_on_path jq "case \"\$*\" in *capabilities*) exit 0 ;; esac
+    put_stub_on_path jq "case \"\$*\" in *capabilities*) '${real_jq}' -n empty; exit \$? ;; esac
 exec '${real_jq}' \"\$@\""
     _start_server_with_config '{"capabilities": {"resources": {}}}'
 

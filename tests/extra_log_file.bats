@@ -5,6 +5,9 @@
 # the escaping of line breaks in a logged message.
 # Sources lib/mcpserver_core.sh directly. Consumers vendor that file verbatim, so
 # this suite covers the module wherever it is vendored.
+# _configure_extra_log_file() is an internal compatibility helper with no
+# README.md API row and no in-repo production caller, so its direct tests are
+# intentional coverage of that helper's contract.
 bats_require_minimum_version 1.11.0
 
 load "${BATS_TEST_DIRNAME}/test_helper/common_setup"
@@ -34,12 +37,18 @@ teardown() {
     mkdir -p "${BATS_TEST_TMPDIR}/subdir"
     _configure_extra_log_file "subdir/debug.log"
     [[ "$MCP_EXTRA_LOG_FILE" == "${BATS_TEST_TMPDIR}/subdir/debug.log" ]]
+    log "INFO" "relative extra log line"
+    run grep -F "relative extra log line" "${BATS_TEST_TMPDIR}/subdir/debug.log"
+    assert_success
 }
 
 @test "_configure_extra_log_file: absolute path used as-is" {
     mkdir -p "${BATS_TEST_TMPDIR}/absolute"
     _configure_extra_log_file "${BATS_TEST_TMPDIR}/absolute/debug.log"
     assert_equal "$MCP_EXTRA_LOG_FILE" "${BATS_TEST_TMPDIR}/absolute/debug.log"
+    log "INFO" "absolute extra log line"
+    run grep -F "absolute extra log line" "${BATS_TEST_TMPDIR}/absolute/debug.log"
+    assert_success
 }
 
 @test "_configure_extra_log_file: non-existent parent dir warns and skips" {

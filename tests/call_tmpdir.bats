@@ -588,6 +588,12 @@ BODY
 
 # --- the dispatch signal handler and its traps ---
 
+# There is no deterministic public stall point between the wrapper `&` spawn and
+# the in-flight record write: bash runs no external command in that window, so a
+# PATH stub cannot pause it and signal timing would be nondeterministic. Direct
+# handler invocation is therefore the only deterministic regression coverage for
+# those windows; observable lifecycle outcomes are covered through the real
+# server in lifecycle.bats.
 @test "_mcp_dispatch_signal with a wrapper started writes the record and keeps the root" {
     # shellcheck source=../lib/mcpserver_core.sh
     source "${REPO_ROOT}/lib/mcpserver_core.sh"
@@ -633,76 +639,54 @@ BODY
     assert [ -d "${root}" ]
 }
 
-@test "_mcp_dispatch_signal with no wrapper removes a relative root against the working directory" {
-    # shellcheck source=../lib/mcpserver_core.sh
-    source "${REPO_ROOT}/lib/mcpserver_core.sh"
-    local root
-    root="$(mktemp -d "${TMPDIR}/mcp-call.XXXXXX")"
-    handler_case() {
-        # The snapshot is what handle_tools_call takes: a subshell inherits the
-        # parent's $!, so a fixed empty value would read as a started wrapper.
-        local call_root output_file="" pid="" prior_bang="${!-}" tool_name=slow
-        call_root="$(basename "$1")"
-        cd "${TMPDIR}"
-        _MCP_INFLIGHT_FILE="${BATS_TEST_TMPDIR}/inflight"
-        _mcp_dispatch_signal
-    }
-
-    run handler_case "${root}"
-
-    assert_success
-    assert [ ! -e "${root}" ]
-}
-
-@test "_mcp_dispatch_signal with a failed mktemp's error text removes nothing and logs no refusal" {
-    # shellcheck source=../lib/mcpserver_core.sh
-    source "${REPO_ROOT}/lib/mcpserver_core.sh"
-    handler_case() {
-        local call_root="mktemp: failed to create directory via template" output_file="" pid="" prior_bang="${!-}" tool_name=slow
-        _MCP_INFLIGHT_FILE="${BATS_TEST_TMPDIR}/inflight"
-        _mcp_dispatch_signal
-    }
-
-    run handler_case
-
-    assert_success
-    if [[ -e "${MCP_LOG_FILE}" ]]; then
-        run grep -c "not a call root" "${MCP_LOG_FILE}"
-        assert_output "0"
-    fi
-}
-
-@test "a call whose call root cannot be created leaves no dispatch trap behind" {
-    tool_x() { printf 'tool output\n'; }
-    local record="${BATS_TEST_TMPDIR}/inflight"
+# Run one fresh bash child that sources the SDK, drives process_request down
+# the failure path named by <mode>, then signals itself with <signal>. The
+# child exits 128 plus the signal number when the failing path restored the
+# default disposition, and the handler's own status when a trap survived.
+_probe_signal_disposition() {
+    local mode="$1" signal="$2"
+    local request record
+    request="$(mcp_tools_call_request 1 x '{}')"
+    record="${BATS_TEST_TMPDIR}/inflight"
     : > "${record}"
-    probe() {
-        _MCP_INFLIGHT_FILE="${record}"
-        TMPDIR="${BATS_TEST_TMPDIR}/no-such-dir" process_request "$(mcp_tools_call_request 1 x '{}')" > /dev/null
-        trap -p INT TERM HUP PIPE
-    }
-
-    run --separate-stderr probe
-
-    assert_success
-    assert_output ""
+    # shellcheck disable=SC2016 # the quoted script is run by the child bash, so its "$1" to "$6" stay literal here.
+    run "${BASH}" -c '
+source "$1"
+tool_x() { printf "tool output\n"; }
+_MCP_INFLIGHT_FILE="$2"
+case "$3" in
+    unusable-root)
+        TMPDIR="$6" process_request "$4" > /dev/null
+        ;;
+    failing-mkdir)
+        mkdir() { return 1; }
+        process_request "$4" > /dev/null
+        ;;
+esac
+# Give Bash a following command boundary to deliver the signal: Bash 5.1
+# otherwise exits 0 before processing a signal sent by the `kill` builtin.
+kill -"$5" "$$"
+printf "still running after signal %s\n" "$5"
+' _ "${REPO_ROOT}/lib/mcpserver_core.sh" "${record}" "${mode}" "${request}" "${signal}" "${BATS_TEST_TMPDIR}/no-such-dir"
 }
 
-@test "a call whose MCP_CALL_TMPDIR cannot be created leaves no dispatch trap behind" {
-    tool_x() { printf 'tool output\n'; }
-    local record="${BATS_TEST_TMPDIR}/inflight"
-    : > "${record}"
-    mkdir() { return 1; }
-    probe() {
-        _MCP_INFLIGHT_FILE="${record}"
-        process_request "$(mcp_tools_call_request 1 x '{}')" > /dev/null
-        trap -p INT TERM HUP PIPE
-    }
+_assert_failure_path_restores_signals() {
+    local mode="$1"
+    local -a signals=(INT TERM HUP PIPE)
+    local -a expected_statuses=(130 143 129 141)
+    local i
+    for i in "${!signals[@]}"; do
+        _probe_signal_disposition "${mode}" "${signals[i]}"
+        assert_equal "${status}" "${expected_statuses[i]}" || return 1
+    done
+}
 
-    run --separate-stderr probe
+@test "a call whose call root cannot be created restores the default signal dispositions" {
+    _assert_failure_path_restores_signals unusable-root
+}
 
-    assert_success
-    assert_output ""
+@test "a call whose MCP_CALL_TMPDIR cannot be created restores the default signal dispositions" {
+    _assert_failure_path_restores_signals failing-mkdir
 }
 
 @test "_mcp_restore_dispatch_signals with the flag set restores the dispositions and resets the flag" {
