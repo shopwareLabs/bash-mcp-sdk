@@ -16,7 +16,7 @@ Project-specific breaking-change indicators (mark `!`), from `AGENTS.md` §Compa
 - A function renamed or removed, or its argument order changed.
 - What a function writes to stdout changed.
 - The validator tightened — even when it closes a hole, arguments accepted today start returning `isError`.
-- A consumer-set variable (`MCP_TOOLS_LIST_FILE`, `MCP_CONFIG_FILE`, `MCP_LOG_FILE`, `MCP_EXTRA_LOG_FILE`, `PROJECT_ROOT`) renamed, removed, or reinterpreted.
+- A consumer-set variable (`MCP_TOOLS_LIST_FILE`, `MCP_CONFIG_FILE`, `MCP_LOG_FILE`, `MCP_EXTRA_LOG_FILE`, `MCP_LOG_STDERR`, `PROJECT_ROOT`) renamed, removed, or reinterpreted.
 
 The following are NOT breaking:
 
