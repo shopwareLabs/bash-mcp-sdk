@@ -15,7 +15,7 @@ jobs:
 
       - name: Install ShellCheck
         run: |
-          SHELLCHECK_VERSION="v0.11.0"
+          SHELLCHECK_VERSION="$(cat .shellcheck-version)"
           ARCH=$(uname -m)  # x86_64 or aarch64 on GitHub runners
           wget -q "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${ARCH}.tar.xz"
           tar -xJf "shellcheck-${SHELLCHECK_VERSION}.linux.${ARCH}.tar.xz"
@@ -23,10 +23,7 @@ jobs:
           shellcheck --version
 
       - name: ShellCheck
-        run: |
-          find lib tests scripts .github/scripts -type f \
-            \( -name '*.sh' -o -name '*.bats' -o -name '*.bash' \) \
-            -exec shellcheck --shell=bash --format=gcc {} +
+        run: ./scripts/shellcheck.sh
 
   # No leg sets continue-on-error, so a failing leg fails the workflow. The
   # per-test timeout and the GHCR image cache apply to this matrix only.

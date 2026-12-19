@@ -15,7 +15,7 @@ The SDK operates locally: it reads JSON-RPC from stdin, writes responses to stdo
 
 CI and `scripts/test-linux.sh` build their test images from `debian:stable-slim` (a mutable tag) and `alpine:3.22`. CI downloads the pinned ShellCheck release tarball from GitHub. CI reads the GHCR test-image cache and, on pushes to `main`, writes to it.
 
-A `scripts/test-linux.sh` run with no distro argument pulls `koalaman/shellcheck-alpine:v0.11.0` for its ShellCheck stage. `.github/scripts/setup-bats.sh` clones the pinned BATS releases from GitHub. When `JQ_VERSION` is set, the Dockerfiles download that upstream static jq release binary from GitHub.
+A `scripts/test-linux.sh` run with no distro argument pulls the `koalaman/shellcheck-alpine` image tagged by `.shellcheck-version` for its ShellCheck stage. `.github/scripts/setup-bats.sh` clones the pinned BATS releases from GitHub. When `JQ_VERSION` is set, the Dockerfiles download that upstream static jq release binary from GitHub.
 
 **No hardcoded credentials or tokens**
 The repository contains no hardcoded API keys, tokens, passwords, or credentials. No `.env` files or credential files are committed.

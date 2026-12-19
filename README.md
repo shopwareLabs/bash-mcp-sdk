@@ -170,8 +170,7 @@ The old-Bash pre-flight job is described in [`AGENTS.md` §Pre-flight guards](./
 Lint with ShellCheck before pushing:
 
 ```bash
-find lib tests scripts .github/scripts -type f \( -name '*.sh' -o -name '*.bats' -o -name '*.bash' \) \
-  -exec shellcheck --shell=bash --format=gcc {} +
+./scripts/shellcheck.sh
 ```
 
 ## 🚫 Not Supported
