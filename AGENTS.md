@@ -17,6 +17,7 @@ Source of truth for one file, `lib/mcpserver_core.sh`, the Bash MCP server frame
 |---|---|
 | `lib/mcpserver_core.sh` | The SDK — the only file consumers vendor; every unprefixed function is public API (`README.md` §API) |
 | `docs/server-contract.md` | The consumer contract: tool dispatch and schema enforcement, the before-tool hook, per-call files, cancellation and shutdown, and a consumer's `EXIT` handler |
+| `docs/deliberate-patterns.md` | Deliberate kept patterns and accepted non-fixes, with the reason for each and the surface that owns its behavior |
 | `tests/preflight.bats` | Pins the dependency guards: the Bash and `jq` floor comparisons, the refusals a missing, unrunnable or too-old dependency produces, the per-platform install hint, and that the block sits above the file's own `set -euo pipefail` so a refusal leaves the caller's shell options untouched; its end-to-end old-Bash case is described in §Pre-flight guards |
 | `tests/core_standalone.bats` | Pins the boundary: the file sources nothing, a server needs no other file |
 | `tests/exit_trap_isolation.bats` | Pins the post-loop reset of `_MCP_IN_SERVER_LOOP`, observed inside the subshell that isolates the call |
