@@ -208,8 +208,8 @@ tool_fast() {
 tool_nested_dispatch() {
     # The nested dispatch turns monitor mode on around its own child, and bash
     # reports the job that just finished on the shell's stderr — which, in a
-    # tool, is the tool's output file. Dropped so the outer call's text is the
-    # nested response and nothing else.
+    # tool, goes to the call's sibling `stderr` file. Dropped so the outer
+    # call's text is the nested response and nothing else.
     handle_tools_call 9001 '{"name":"fast","arguments":{}}' 2>/dev/null
 }
 

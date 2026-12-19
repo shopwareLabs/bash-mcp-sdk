@@ -50,13 +50,14 @@ A declared name with no `tool_<name>` function answers `-32601`. The test is `de
 
 The tool then runs in the background under `set -m`, which gives the job its own process group. `handle_tools_call` saves the shell's `monitor` setting and restores it after the spawn. The job is a wrapper subshell rather than the tool itself. That lets a second process sit in the tool's group and outlive the tool without outliving the group.
 
-The wrapper redirects to the call's output file, merges stderr into it, and takes its stdin from `/dev/null`. An inherited stdin would be the client's JSON-RPC stream, and a tool reading it would consume protocol bytes. The wrapper inherits no lifeline descriptor either, because `process_request` closed the dispatch subshell's copy on the way in. Both the wrapper and the sentinel open the lifeline FIFO by path, read-only.
+The wrapper redirects stdout to the call's output file, stderr to its stderr file, and takes its stdin from `/dev/null`. An inherited stdin would be the client's JSON-RPC stream, and a tool reading it would consume protocol bytes. The wrapper inherits no lifeline descriptor either, because `process_request` closed the dispatch subshell's copy on the way in. Both the wrapper and the sentinel open the lifeline FIFO by path, read-only.
 
 Before the spawn, `handle_tools_call` creates the call root with `mktemp -d` under `TMPDIR`, named `mcp-call.*`. `mktemp -d` creates it exclusively and with mode 700, so no other user can place anything at a name inside it, and every file of the call is written there with a plain `>`. A relative `TMPDIR` produces a relative root, which is made absolute so that a hook that changes directory still reaches it.
 
 | Path in the root | Holds | Written by |
 |---|---|---|
-| `output` | The wrapper's stdout and stderr | The wrapper's redirection |
+| `output` | The wrapper's stdout | The wrapper's redirection |
+| `stderr` | The wrapper's stderr | The wrapper's redirection |
 | `sentinel` | The lifeline sentinel's pid, on the server loop only | The wrapper |
 | `tmp` | `MCP_CALL_TMPDIR`, created with `mkdir -m 700` | `handle_tools_call` |
 | `hook-output` | `mcp_before_tool_call`'s stdout and stderr; left in the root, which the answer for a hook that ended the call without returning reads it out of, and removed with the root | `_mcp_run_tool` |
@@ -81,8 +82,8 @@ A non-zero hook status creates `hook-refused`, prints the capture to stdout, whi
 | `hook-running` without `hook-returned` | 128 or below | `isError` naming the hook as having ended the call, followed by the captured output when there is any | `ERROR` naming the hook and the status |
 | `hook-running` without `hook-returned` | above 128 | `isError` naming the status and the signal it may stand for, since a signal death and an exit with status 128+N look the same, followed by the captured output when there is any | `ERROR` naming the hook, the status and the signal |
 | `hook-refused` | non-zero | `isError` with the hook's output, as for a failing tool | `before-tool hook refused tool <name> (status N)` |
-| otherwise | non-zero | `isError` with the tool's output | `Tool <name> failed with exit code N` |
-| otherwise | 0 | the tool's output | none |
+| otherwise | non-zero | `isError` with the tool's stdout followed by its stderr, a newline between them when both are non-empty | `Tool <name> failed with exit code N` |
+| otherwise | 0 | the tool's stdout | `WARN` naming the tool when its stderr is non-empty (`Tool <name> wrote to stderr: <stderr text>`), else none |
 
 A `hook-running` with no `hook-returned` means the hook never returned: it called `exit`, its own errexit or nounset stopped it, or a signal killed the wrapper. Whatever status the hook exited with is discarded.
 
@@ -132,7 +133,7 @@ The record is written after the spawn, and it is best effort. A teardown that la
 |---|---|---|
 | pgid | the wrapper's pid, which is the group id it leads | `-` |
 | tool name | the call's tool | unchanged |
-| output file | the file the call's output is collected in | unchanged |
+| output file | the file the call's stdout is collected in | unchanged |
 
 A pgid that an emptied group once held can be handed to another process group. A teardown reading a numeric id there would TERM and KILL a group that has nothing to do with this call. The tombstone takes that id out of the record while keeping the tool name and the output path, which a truncation would lose.
 

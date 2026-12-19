@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- A successful tool's result carries its stdout alone; non-empty stderr is logged at `WARN` as `Tool <name> wrote to stderr: <stderr text>`. A failing tool's result carries its non-empty streams, stdout before stderr, with a single newline between them when both are non-empty. Previously stderr was merged into the captured output: it joined every successful result and was interleaved with stdout in a failure result.
+
 ## [6.0.0] - 2026-10-15
 
 ### Added

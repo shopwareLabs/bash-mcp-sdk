@@ -903,6 +903,7 @@ handle_tools_call() {
     # The in-flight record holds the output file's path alone, so every reader
     # derives the root as its directory; the names below are that contract.
     local output_file="$call_root/output"
+    local stderr_file="$call_root/stderr"
     local sentinel_file="$call_root/sentinel"
     local call_tmpdir="$call_root/tmp"
     local mkdir_error mkdir_rc=0
@@ -934,13 +935,13 @@ handle_tools_call() {
         # docs/architecture.md §Tool containment.
         # shellcheck disable=SC2030 # MCP_CALL_TMPDIR is exported for this call's wrapper alone; the dispatch shell must not keep it.
         ( exec {lifeline_rd}<"${_MCP_LIFELINE_DIR}/lifeline"; _lifeline_sentinel "${lifeline_rd}" & sentinel_pid=$!; set +e; printf '%s\n' "$sentinel_pid" > "${sentinel_file}"; _reset_tool_dispatch_state; export MCP_CALL_TMPDIR="$call_tmpdir"; _mcp_run_tool "$func_name" "$tool_name" "$arguments" "$call_root" ) \
-            >"$output_file" 2>&1 </dev/null &
+            >"$output_file" 2>"$stderr_file" </dev/null &
     else
         # No lifeline: run_mcp_server never ran in this shell, so there is
         # nothing for a sentinel to watch. The wrapper keeps the shape of the
         # loop-driven path, so both give the tool the same process group.
         # shellcheck disable=SC2030,SC2031 # MCP_CALL_TMPDIR is exported for this call's wrapper alone; the dispatch shell must not keep it.
-        ( set +e; _reset_tool_dispatch_state; export MCP_CALL_TMPDIR="$call_tmpdir"; _mcp_run_tool "$func_name" "$tool_name" "$arguments" "$call_root" ) >"$output_file" 2>&1 </dev/null &
+        ( set +e; _reset_tool_dispatch_state; export MCP_CALL_TMPDIR="$call_tmpdir"; _mcp_run_tool "$func_name" "$tool_name" "$arguments" "$call_root" ) >"$output_file" 2>"$stderr_file" </dev/null &
     fi
     pid=$!
     if [[ "$monitor_was_enabled" == "1" ]]; then
@@ -970,6 +971,8 @@ handle_tools_call() {
     fi
 
     local output=""
+    local tool_stderr=""
+    local combined=""
     local hook_text=""
     local hook_refused=0
     local exit_code="$_MCP_CHILD_STATUS"
@@ -977,6 +980,7 @@ handle_tools_call() {
     # response for the id and has removed the call root.
     if [[ "$_MCP_CANCELLED" -eq 0 ]]; then
         output=$(<"$output_file")
+        tool_stderr=$(<"$stderr_file")
         # _mcp_run_tool writes `hook-returned` as soon as the hook returns,
         # whatever its status, so a `hook-running` with no `hook-returned` means
         # the wrapper ended while the hook ran: the hook called `exit`, its own
@@ -1000,7 +1004,7 @@ handle_tools_call() {
         elif [[ -e "$call_root/hook-refused" ]]; then
             hook_refused=1
         fi
-        # The call root is removed here, once output and hook_text have been read
+        # The call root is removed here, once output, tool_stderr and hook_text have been read
         # out of it; the in-flight record is truncated just below. Both happen
         # before the response is built or the deferred requests are replayed, so
         # neither can run ahead of the clear.
@@ -1033,8 +1037,19 @@ handle_tools_call() {
             else
                 log "ERROR" "Tool $tool_name failed with exit code $exit_code"
             fi
-            _mcp_tool_text_response "$id" true "Error executing $tool_name: $output"
+            combined="$output"
+            if [[ -n "$tool_stderr" ]]; then
+                if [[ -n "$output" ]]; then
+                    combined="${output}"$'\n'"${tool_stderr}"
+                else
+                    combined="$tool_stderr"
+                fi
+            fi
+            _mcp_tool_text_response "$id" true "Error executing $tool_name: $combined"
         else
+            if [[ -n "$tool_stderr" ]]; then
+                log "WARN" "Tool $tool_name wrote to stderr: $tool_stderr"
+            fi
             _mcp_tool_text_response "$id" false "$output"
         fi
     fi
@@ -1479,7 +1494,7 @@ _mcp_remove_call_root() {
 # Args: $1 = tool function name, $2 = tool name, $3 = the call's arguments JSON,
 #       $4 = the call root, which holds the hook's capture file and markers
 # Outputs: a failed hook's captured output on stdout, which the wrapper has
-#          pointed at the call's output file; otherwise the tool's own output.
+#          pointed at the call's output file; otherwise the tool's stdout.
 # Returns: the hook's status when it is non-zero, else the tool's status
 _mcp_run_tool() {
     # `declare -F` matches a shell function only, as for the tool itself: an
