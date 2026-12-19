@@ -24,6 +24,7 @@ The SDK is one vendored file, `lib/mcpserver_core.sh`; `README.md` is the human-
 | `tests/` | The BATS suites and their helpers; every change to `lib/mcpserver_core.sh` extends them in the same commit |
 | `.github/workflows/ci.yml` | CI: ShellCheck, the BATS container matrix, and the `old-bash-preflight` job |
 | `scripts/test-linux.sh` | Runs the BATS suite in the distro and `bash-<major>.<minor>` containers and ShellCheck in the `koalaman/shellcheck-alpine` image, locally |
+| `scripts/shellcheck.sh` | Runs ShellCheck over `lib`, `tests`, `scripts` and `.github/scripts`; CI and `scripts/test-linux.sh` call it |
 | `.agents/extensions/software-writer/` | Project conventions delivered to the software-writer extension files |
 | `CHANGELOG.md` | Keep a Changelog record; an entry accompanies every released change |
 

@@ -6,7 +6,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" > /dev/null && pwd)"
 REPO_ROOT="$(dirname "${SCRIPT_DIR}")"
-SHELLCHECK_IMAGE="koalaman/shellcheck-alpine:v0.11.0"
 # A `bash-<major>.<minor>` CLI leg name: matches `bash-5.1` and `bash-5.3`,
 # not `bash-5`, `bash-5.1.2` or `bash-foo`.
 BASH_LEG_PATTERN='^bash-[0-9]+\.[0-9]+$'
@@ -28,6 +27,16 @@ fail() {
     printf '%s\n' "error: $1" >&2
     exit 1
 }
+
+SHELLCHECK_VERSION_FILE="${REPO_ROOT}/.shellcheck-version"
+if [[ ! -f "${SHELLCHECK_VERSION_FILE}" ]]; then
+    fail "missing ${SHELLCHECK_VERSION_FILE}"
+fi
+SHELLCHECK_VERSION="$(cat "${SHELLCHECK_VERSION_FILE}")"
+if [[ -z "${SHELLCHECK_VERSION}" ]]; then
+    fail "empty ${SHELLCHECK_VERSION_FILE}"
+fi
+SHELLCHECK_IMAGE="koalaman/shellcheck-alpine:${SHELLCHECK_VERSION}"
 
 record_stage() {
     STAGE_NAMES+=("$1")
@@ -80,8 +89,8 @@ build_image() {
     docker "${args[@]}"
 }
 
-# Run ShellCheck in the pinned shellcheck-alpine image over the same file set
-# and flags as ci.yml's shellcheck job.
+# Run ShellCheck through scripts/shellcheck.sh in the pinned shellcheck-alpine
+# image.
 # Globals:
 #   REPO_ROOT, SHELLCHECK_IMAGE
 # Arguments:
@@ -90,12 +99,11 @@ build_image() {
 #   The docker run status
 run_shellcheck_stage() {
     printf '%s\n' "==> ShellCheck (${SHELLCHECK_IMAGE})"
-    # Uses the same file set and flags as ci.yml's shellcheck job.
     docker run --rm \
         -v "${REPO_ROOT}:/repo:ro" \
         -w /repo \
         "${SHELLCHECK_IMAGE}" \
-        sh -c "find lib tests scripts .github/scripts -type f \( -name '*.sh' -o -name '*.bats' -o -name '*.bash' \) -exec shellcheck --shell=bash --format=gcc {} +"
+        sh /repo/scripts/shellcheck.sh
 }
 
 # A bash-* leg that resolves to another Bash would pass without testing the
