@@ -550,6 +550,7 @@ _signal_between_root_and_spawn() {
     # teardown that entered the signalling branch and one that did not are
     # indistinguishable from the files alone.
     local hook_file="${BATS_TEST_TMPDIR}/cancel-hook.log"
+    # Sentinel: the hook body must never run; hook_file proves it did not.
     tool_slow_cancel() {
         printf 'ran\n' > "${hook_file}"
     }

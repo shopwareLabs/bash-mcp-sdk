@@ -57,13 +57,15 @@ _serve() {
 @test "a server sourcing only mcpserver_core.sh answers initialize" {
     _serve '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"mcp-server","version":"1.0.0"},"capabilities":{"tools":{}}}}'
+    run jq -es 'length == 1 and .[0] == {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05", "serverInfo": {"name": "mcp-server", "version": "1.0.0"}, "capabilities": {"tools": {}}}}' <<< "${output}"
+    assert_success
 }
 
 @test "a server sourcing only mcpserver_core.sh dispatches a valid tools/call" {
     _serve '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"greet","arguments":{"name":"martin"}}}'
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Hello, martin"}],"isError":false}}'
+    run jq -es 'length == 1 and .[0] == {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "Hello, martin"}], "isError": false}}' <<< "${output}"
+    assert_success
 }
 
 @test "a server sourcing only mcpserver_core.sh answers a schema violation with an isError result" {

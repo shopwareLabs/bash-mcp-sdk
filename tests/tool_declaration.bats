@@ -64,7 +64,7 @@ _assert_tool_not_found() {
 @test "process_request: a cancel hook is not callable as a tool when only its tool is declared" {
     printf '%s\n' '{"tools": [{"name": "foo", "inputSchema": {"type": "object"}}]}' > "${MCP_TOOLS_LIST_FILE}"
     local hook_marker="${BATS_TEST_TMPDIR}/foo_cancel.ran"
-    tool_foo() { printf 'foo done\n'; }
+    # Sentinel: the hook body must never run; hook_marker proves it did not.
     tool_foo_cancel() { : > "${hook_marker}"; }
 
     run --separate-stderr process_request "$(mcp_tools_call_request 1 foo_cancel '{}')"

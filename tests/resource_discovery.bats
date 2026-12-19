@@ -434,13 +434,22 @@ exec '${real_jq}' \"\$@\""
 
 # --- what stays unimplemented ---
 
-@test "run_mcp_server: resources/read, resources/subscribe and prompts/list stay -32601 with resources declared (guard: unchanged behavior)" {
+_assert_method_stays_not_found() {
+    local method="$1"
     _start_server_with_config '{"capabilities": {"resources": {}}}'
-    local id=0 method
-    for method in resources/read resources/subscribe prompts/list; do
-        id=$((id + 1))
-        _assert_answer "${id}" "${method}" "$(_method_not_found_line "${id}" "${method}")"
-    done
+    _assert_answer 1 "${method}" "$(_method_not_found_line 1 "${method}")"
+}
+
+@test "run_mcp_server: resources/read stays -32601 with resources declared (guard: unchanged behavior)" {
+    _assert_method_stays_not_found resources/read
+}
+
+@test "run_mcp_server: resources/subscribe stays -32601 with resources declared (guard: unchanged behavior)" {
+    _assert_method_stays_not_found resources/subscribe
+}
+
+@test "run_mcp_server: prompts/list stays -32601 with resources declared (guard: unchanged behavior)" {
+    _assert_method_stays_not_found prompts/list
 }
 
 @test "run_mcp_server: initialize still echoes the declared capabilities (guard: unchanged behavior)" {

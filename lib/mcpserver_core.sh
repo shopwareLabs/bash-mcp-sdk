@@ -4,16 +4,17 @@
 # Requires: bash 5.1+, jq 1.7+
 
 # Pre-flight dependency guards for the two floors the header line declares.
-# This block alone uses no construct newer than bash 3.2, sits above the file's
-# own `set -euo pipefail`, and diagnoses on stderr. AGENTS.md §Pre-flight
-# guards.
+# AGENTS.md §Pre-flight guards.
 
-# Print remediation lines for a failed dependency check. `dep` is `bash` or
-# `jq`. Output lands on stdout so the function stays pure and testable, which
-# makes the `>&2` at every call site mandatory: a call site that forgets it
-# writes the hint into the JSON-RPC stream. `uname` is the only external command
-# reached for, and an absent or failing `uname` falls through to the generic
-# line rather than failing the hint.
+# Print remediation lines for a failed dependency check. `uname` is the only
+# external command reached for, and an absent or failing `uname` falls through
+# to the generic line rather than failing the hint.
+# Arguments:
+#   $1: dependency name, `bash` or `jq`
+# Outputs:
+#   Remediation lines on stdout (AGENTS.md §Stdout discipline)
+# Returns:
+#   0
 _mcp_install_hint() {
     local dep="$1"
 
@@ -73,9 +74,14 @@ _mcp_install_hint() {
     return 0
 }
 
-# Whether bash <major>.<minor> is at or above the 5.1 floor. Takes the version
-# as arguments so a suite can drive it from a table. AGENTS.md §Pre-flight
-# guards. A non-numeric or empty component reads as below the floor.
+# Whether bash <major>.<minor> is at or above the 5.1 floor, used by the
+# pre-flight guard and by tests that drive it from a table; a non-numeric or
+# empty component reads as below the floor. AGENTS.md §Pre-flight guards.
+# Arguments:
+#   $1: major version
+#   $2: minor version
+# Returns:
+#   0 when at or above the floor, 1 otherwise
 _mcp_bash_meets_floor() {
     local major="${1:-}"
     local minor="${2:-}"
@@ -112,6 +118,10 @@ _mcp_bash_meets_floor() {
 # non-numeric patch or distro suffix they reject: the images gate their own
 # build, where a version they cannot fully parse is a reason to fail it, while
 # this helper decides whether a consumer's server may run.
+# Arguments:
+#   $1: raw `jq --version` string
+# Returns:
+#   0 when at or above the floor, 1 otherwise
 _mcp_jq_meets_floor() {
     local raw="${1:-}"
 
@@ -228,11 +238,23 @@ if [[ -z "${_MCP_CANCEL_GRACE_SECONDS:-}" ]]; then
     readonly _MCP_CANCEL_GRACE_SECONDS=2
 fi
 
-# Responses get a private copy of stdout; later writes to fd 1 go to stderr.
+# Guarded so a second source keeps the descriptor it already opened.
 if [[ -z "${_MCP_PROTOCOL_FD:-}" ]]; then
     exec {_MCP_PROTOCOL_FD}>&1 1>&2
 fi
 
+# Append a timestamped line to the log files and optionally stderr.
+# Globals:
+#   MCP_LOG_FILE: primary log target
+#   MCP_EXTRA_LOG_FILE: second log target when non-empty
+#   MCP_LOG_STDERR: also mirror the line to stderr when `1`
+# Arguments:
+#   $1: log level
+#   $2: message; newlines and carriage returns are escaped as \n and \r
+# Outputs:
+#   A note on stderr when a log-file write fails
+# Returns:
+#   0
 log() {
     local level="$1"
     local message="$2"
@@ -251,9 +273,20 @@ log() {
     return 0
 }
 
-# Configure an additional log file from user config.
-# Relative paths are resolved against PROJECT_ROOT.
-# If the parent directory does not exist, logs a warning and skips.
+# Configure an additional log file from user config. Internal helper with no
+# SDK caller, kept for compatibility and called directly by the tests; not part
+# of the README API. Relative paths resolve against PROJECT_ROOT. The
+# parent-directory check stays because an absent parent would make every later
+# write to `MCP_EXTRA_LOG_FILE` fail.
+# Globals:
+#   PROJECT_ROOT: base for a relative path
+#   MCP_EXTRA_LOG_FILE: set and exported to the resolved path
+# Arguments:
+#   $1: configured path; empty is a no-op
+# Outputs:
+#   A WARN log line when the parent directory is missing; an INFO line when set
+# Returns:
+#   0
 _configure_extra_log_file() {
     local raw_path="${1:-}"
     [[ -z "$raw_path" ]] && return 0
@@ -276,19 +309,19 @@ _configure_extra_log_file() {
 }
 
 # Read one JSON document from a file and print it compact when it is a JSON
-# object; prints nothing and returns 1 otherwise. README.md §API. Its callers
-# pipe this output to jq and index it — `.tools` in handle_tools_list and
-# _mcp_tool_schema, `.protocolVersion`, `.serverInfo` and `.capabilities` in
-# handle_initialize, `.capabilities` in _mcp_empty_discovery (the body of
-# handle_resources_list and handle_resources_templates_list) — so only an
-# object is usable: an index of any other type either errors or yields `null`
-# in place of the caller's key, and a `null` or `false` document is that
-# accident rather than a configuration. Never a fallback: each caller answers
-# the failure instead of treating the configuration as empty, so a degraded
-# result is not passed off as a correct one. `jq -e` is not used to decide the
-# parse — its exit status comes from the truthiness of the output rather than
-# from whether the input parsed, and the object test this function needs is
-# made explicitly in the program below.
+# object; prints nothing and returns 1 otherwise. Only an object is usable to
+# its callers, which index the parsed result; a `null` or `false` document is
+# not a configuration. Never a fallback: each caller
+# answers the failure instead of treating the configuration as empty. `jq -e`
+# is not used to decide the parse, because its exit status comes from the
+# truthiness of the output rather than from whether the input parsed.
+# README.md §API.
+# Arguments:
+#   $1: file path
+# Outputs:
+#   The compact JSON object on stdout, nothing on failure; ERROR log lines
+# Returns:
+#   0 when the file holds exactly one JSON object, 1 otherwise
 read_json_file() {
     local file="$1"
     if [[ ! -f "$file" ]]; then
@@ -303,6 +336,15 @@ read_json_file() {
     printf '%s\n' "$parsed"
 }
 
+# Build a JSON-RPC result envelope and print it compact.
+# Arguments:
+#   $1: request id, as JSON
+#   $2: result, as exactly one JSON document
+# Outputs:
+#   The response line on stdout; jq writes its error to stderr and exits 5 when
+#   the result is not one JSON document
+# Returns:
+#   The jq status
 create_response() {
     local id="$1"
     local result="$2"
@@ -313,6 +355,17 @@ create_response() {
         'if length == 1 then {"jsonrpc": "2.0", "id": $id, "result": .[0]} else error("create_response: result must be exactly one JSON document") end'
 }
 
+# Build a JSON-RPC error envelope and print it compact.
+# Arguments:
+#   $1: request id, as JSON
+#   $2: error code, as a JSON number
+#   $3: error message
+#   $4: optional data, as JSON; omitted when empty
+# Outputs:
+#   The response line on stdout; jq writes its error to stderr and exits 5 when
+#   non-empty data is not one JSON document
+# Returns:
+#   The jq status
 create_error_response() {
     local id="$1"
     local code="$2"
@@ -335,7 +388,14 @@ create_error_response() {
     fi
 }
 
-# Print a compact tool result: $1 is the isError flag (true|false), $2 the text.
+# Print a compact tool result.
+# Arguments:
+#   $1: isError flag, `true` or `false`
+#   $2: result text
+# Outputs:
+#   The tool result JSON on stdout
+# Returns:
+#   The jq status
 _mcp_tool_text_result() {
     # The text goes on stdin to stay clear of E2BIG; --rawfile, not -Rs, because -R splits a multibyte character at a read-chunk boundary below jq 1.8.2 (jq#3389).
     printf '%s' "$2" | jq -n -c \
@@ -344,13 +404,31 @@ _mcp_tool_text_result() {
         '{"content": [{"type": "text", "text": $text}], "isError": $is_error}'
 }
 
-# Print the response carrying a tool result: $1 is the request id, $2 the isError flag (true|false), $3 the text.
+# Print the response carrying a tool result.
+# Arguments:
+#   $1: request id, as JSON
+#   $2: isError flag, `true` or `false`
+#   $3: result text
+# Outputs:
+#   The JSON-RPC response on stdout
+# Returns:
+#   The status of create_response
 _mcp_tool_text_response() {
     local result
     result=$(_mcp_tool_text_result "$2" "$3")
     create_response "$1" "$result"
 }
 
+# Answer initialize with protocolVersion, serverInfo and capabilities from
+# MCP_CONFIG_FILE.
+# Globals:
+#   MCP_CONFIG_FILE: server configuration path
+# Arguments:
+#   $1: request id, as JSON
+# Outputs:
+#   The response line on stdout; an INFO log line and, on an unreadable config, an ERROR log line
+# Returns:
+#   The status of the response builder
 handle_initialize() {
     local id="$1"
 
@@ -363,6 +441,8 @@ handle_initialize() {
     fi
 
     local result
+    # These `//` defaults apply to configuration values, not client input, and
+    # the defaults are intentional; `has()` is not used here.
     result=$(printf '%s' "$config" | jq -c \
         '{
             "protocolVersion": (.protocolVersion // "2024-11-05"),
@@ -373,6 +453,15 @@ handle_initialize() {
     create_response "$id" "$result"
 }
 
+# Answer tools/list from MCP_TOOLS_LIST_FILE.
+# Globals:
+#   MCP_TOOLS_LIST_FILE: tools list path
+# Arguments:
+#   $1: request id, as JSON
+# Outputs:
+#   The response line on stdout; an INFO log line and, on an unreadable list, an ERROR log line
+# Returns:
+#   The status of the response builder
 handle_tools_list() {
     local id="$1"
 
@@ -385,6 +474,8 @@ handle_tools_list() {
     fi
 
     local result
+    # This `//` default applies to a configuration value, not client input, and
+    # the default is intentional; `has()` is not used here.
     result=$(printf '%s' "$tools_config" | jq -c '{"tools": (.tools // [])}')
 
     create_response "$id" "$result"
@@ -393,7 +484,13 @@ handle_tools_list() {
 # Print the -32601 response for a method no handler answers, after logging it
 # as unknown. The default arm of process_request is its one caller;
 # _mcp_empty_discovery logs its own refusal.
-# Args: $1 = request id, $2 = method
+# Arguments:
+#   $1: request id, as JSON
+#   $2: method
+# Outputs:
+#   An ERROR log line and the -32601 response line on stdout
+# Returns:
+#   The status of create_error_response
 _mcp_method_not_found() {
     local id="$1"
     local method="$2"
@@ -403,20 +500,19 @@ _mcp_method_not_found() {
 }
 
 # Answer a resources discovery request with an empty list when MCP_CONFIG_FILE
-# declares a `capabilities.resources` member that is a JSON object. The checks
-# run in this order, and the first that fails answers:
-#   1. an unreadable file, or a capability check that fails or prints anything
-#      but `true` or `false`: -32603;
-#   2. no such object: -32601 `Method not found: <method>`, the answer of an
-#      unknown method, logged as a refusal because the method is known;
-#   3. `params` that is not an object: -32602 `Invalid params: expected an
-#      object`, the text handle_tools_call answers;
-#   4. `params` with a `cursor` member: -32602, because this server never
-#      issues a cursor, so every cursor a client supplies is invalid.
-# The file is read per request, like handle_initialize, so the opt-in is
-# checked first and a server that has not opted in answers -32601 whatever the
-# params.
-# Args: $1 = request id, $2 = params, as JSON, $3 = method, $4 = the empty result, as JSON
+# declares a `capabilities.resources` object; the checks, order and failure
+# answers are docs/server-contract.md §Empty resources discovery.
+# Globals:
+#   MCP_CONFIG_FILE: server configuration path
+# Arguments:
+#   $1: request id, as JSON
+#   $2: params, as JSON
+#   $3: method
+#   $4: empty result, as JSON
+# Outputs:
+#   The response line on stdout; an INFO log line, and ERROR and WARN log lines on refusal
+# Returns:
+#   The status of the response builder
 _mcp_empty_discovery() {
     local id="$1"
     local params="$2"
@@ -471,16 +567,28 @@ _mcp_empty_discovery() {
     create_response "$id" "$result"
 }
 
-# Answer resources/list with `{"resources":[]}`; the opt-in rule, the params
-# rules and the error answers are _mcp_empty_discovery's.
-# Args: $1 = request id, $2 = params, as JSON
+# Answer resources/list with `{"resources":[]}` under the rules of
+# _mcp_empty_discovery.
+# Arguments:
+#   $1: request id, as JSON
+#   $2: params, as JSON
+# Outputs:
+#   The response line on stdout
+# Returns:
+#   The status of _mcp_empty_discovery
 handle_resources_list() {
     _mcp_empty_discovery "$1" "$2" "resources/list" '{"resources":[]}'
 }
 
 # Answer resources/templates/list with `{"resourceTemplates":[]}` under the
-# same rules as handle_resources_list.
-# Args: $1 = request id, $2 = params, as JSON
+# rules of _mcp_empty_discovery.
+# Arguments:
+#   $1: request id, as JSON
+#   $2: params, as JSON
+# Outputs:
+#   The response line on stdout
+# Returns:
+#   The status of _mcp_empty_discovery
 handle_resources_templates_list() {
     _mcp_empty_discovery "$1" "$2" "resources/templates/list" '{"resourceTemplates":[]}'
 }
@@ -491,7 +599,10 @@ handle_resources_templates_list() {
 # validates through it, so a name one of them treats as declared is never a
 # name the other cannot find. The iteration is `.tools[]?`, which also walks
 # an object's values, so `{"tools": {"k": {...}}}` declares the entries it holds.
-# Args: $1 = tool name
+# Globals:
+#   MCP_TOOLS_LIST_FILE: tools list path
+# Arguments:
+#   $1: tool name
 # Outputs: the schema on status 0, and the caller's rejection message otherwise.
 # Returns: 0 for exactly one entry carrying a non-null inputSchema; 2 when no
 #   entry names the tool; 1 when the list cannot be read or searched, names the
@@ -554,8 +665,12 @@ _mcp_tool_schema() {
 # declare exactly once with a non-null inputSchema is rejected rather than
 # skipped, and so is a tools list that cannot be read, whether it is missing,
 # unparseable, or holds a document that is not a JSON object.
-# Args: $1 = tool name, $2 = arguments JSON
-# On violation: prints a human-readable message to stdout and returns 1.
+# Arguments:
+#   $1: tool name
+#   $2: arguments JSON
+# Returns:
+#   0 when valid; 1 on a violation or unreadable tools list, after printing a
+#   human-readable message to stdout
 validate_tool_arguments() {
     local tool_name="$1"
     local arguments="$2"
@@ -587,9 +702,12 @@ validate_tool_arguments() {
 # category: `null`, `false` and every other JSON scalar are parseable, and
 # `arguments` may be any JSON value, so a client can send them and they reach
 # this validator.
-# Args: $1 = inputSchema JSON, $2 = arguments JSON, $3 = tool name, which only
-#       the evaluation-failure message names
-# On violation: prints a human-readable message to stdout and returns 1.
+# Arguments:
+#   $1: inputSchema JSON
+#   $2: arguments JSON
+#   $3: tool name, which only the evaluation-failure message names
+# Returns:
+#   0 when valid; 1 on a violation after printing a human-readable message to stdout
 _mcp_validate_against_schema() {
     local schema="$1"
     local arguments="$2"
@@ -897,10 +1015,19 @@ _reset_tool_dispatch_state() {
 
 # Clean up a dispatch shell that a signal ends between call-root creation and the
 # in-flight record. Installed by handle_tools_call for INT TERM HUP PIPE when a
-# server's in-flight record file exists, ahead of root creation. No wrapper started: the root is
-# removed here. A wrapper started, including in the gap between the `&` and the
-# pid assignment: the complete in-flight record is written and the root is left
-# for `_server_teardown`. docs/architecture.md §The in-flight record.
+# server's in-flight record file exists, ahead of root creation. With no wrapper
+# started, the root is removed here. With a wrapper started, including in the
+# gap between the `&` and the pid assignment, the complete in-flight record is
+# written and the root is left for `_server_teardown`.
+# Globals:
+#   pid, prior_bang, tool_name, output_file, call_root: locals of
+#     handle_tools_call read dynamically by the trap
+#   _MCP_INFLIGHT_FILE: record path written once a wrapper has started
+# Outputs:
+#   Writes the in-flight record, or removes the call root
+# Returns:
+#   Exits 0
+# docs/architecture.md §The in-flight record.
 _mcp_dispatch_signal() {
     # Further signals and errexit must not cut the cleanup short.
     builtin set +e
@@ -928,6 +1055,29 @@ _mcp_dispatch_signal() {
     exit 0
 }
 
+# Handle tools/call: validate params, name and arguments, look up the tool, run
+# it in a background wrapper, and answer from the collected output and markers.
+# Cancellation and deferred replay run through _await_tool_call under
+# run_mcp_server; a direct call uses _wait_tool_call.
+# Globals:
+#   MCP_TOOLS_LIST_FILE: declares the tools and their inputSchemas
+#   _MCP_LIFELINE_DIR: lifeline FIFO directory when under run_mcp_server
+#   _MCP_INFLIGHT_FILE: record path written once a wrapper starts
+#   _MCP_PARTIAL_FILE: handoff file for a partial client line
+#   _MCP_SHUTDOWN_FLAG_FILE: touched when stdin reached EOF mid-call
+#   _MCP_IN_SERVER_LOOP: selects the in-loop await path
+#   _MCP_DEFERRED_LINES: requests queued while the tool ran
+#   _MCP_CANCELLED: 1 when the call was cancelled, else 0
+#   _MCP_CHILD_STATUS: the child's exit status
+#   _MCP_EOF_DRAIN: 1 when stdin reached EOF during the call
+# Arguments:
+#   $1: request id, as JSON
+#   $2: params, as JSON
+# Outputs:
+#   The response line on stdout; ERROR/WARN/INFO log lines; the call root files
+#   and the in-flight record
+# Returns:
+#   0; errors are answered in-band
 handle_tools_call() {
     local id="$1"
     local params="$2"
@@ -962,6 +1112,8 @@ handle_tools_call() {
     # NUL that bash drops) is printed JSON-encoded instead: the quote
     # characters make it fail the identifier regex below, which an altered
     # name such as `echo` from `"echo\n"` would pass.
+    # This name read and the method read in process_request are duplicate
+    # copies that must stay in sync.
     local tool_name
     tool_name=$(echo "$params" | jq -r '.name | if (explode | any(. == 0)) or endswith("\n") then tojson else . end')
 
@@ -973,7 +1125,10 @@ handle_tools_call() {
 
     log "INFO" "Handling tools/call: $tool_name"
 
-    # Prevents command injection via tool name
+    # Prevents command injection via tool name.
+    # Matches an identifier: a letter or underscore, then letters, digits or
+    # underscores. `echo` and `_build_2` match; `foo-bar`, `1tool` and `echo `
+    # do not.
     if [[ ! "$tool_name" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
         create_error_response "$id" -32602 "Invalid tool name: $tool_name"
         return
@@ -1275,8 +1430,12 @@ handle_tools_call() {
 # plain blocking call, as it is for a consumer that invokes handle_tools_call
 # or process_request itself. The child already leads its own process group, so
 # the shape matches the in-loop one apart from the wait.
-# Args: $1 = child pid, $2 = tool name, $3 = tool output file
-# Sets: _MCP_CANCELLED, _MCP_CHILD_STATUS, _MCP_DEFERRED_LINES, _MCP_EOF_DRAIN
+# Arguments:
+#   $1: child pid
+#   $2: tool name
+#   $3: tool output file
+# Globals:
+#   _MCP_CANCELLED, _MCP_CHILD_STATUS, _MCP_DEFERRED_LINES, _MCP_EOF_DRAIN: set for the caller
 _wait_tool_call() {
     local pid="$1"
     local tool_name="$2"
@@ -1295,14 +1454,21 @@ _wait_tool_call() {
 # can be cancelled and so requests that arrive mid-call are answered in order
 # once it finishes. Cancellation matching is docs/architecture.md §Cancellation;
 # the EOF and fragment rules are docs/architecture.md §Partial-line handoff.
-# Args: $1 = in-flight request id (JSON), $2 = child pid, $3 = tool name,
-#       $4 = original arguments JSON, $5 = tool output file
-# Sets: _MCP_CANCELLED (1 when the call was cancelled, else 0),
-#       _MCP_CHILD_STATUS (the child's exit status), _MCP_DEFERRED_LINES, and
-#       _MCP_EOF_DRAIN (1 when stdin reached EOF, so the server loop stops
-#       after this dispatch)
-# Writes: the fragment in hand when an uncancelled call ends to the file
-#       _MCP_PARTIAL_FILE names; nothing when there is none
+# Arguments:
+#   $1: in-flight request id (JSON)
+#   $2: child pid
+#   $3: tool name
+#   $4: original arguments JSON
+#   $5: tool output file
+# Globals:
+#   _MCP_CANCELLED: 1 when the call was cancelled, else 0
+#   _MCP_CHILD_STATUS: the child's exit status
+#   _MCP_DEFERRED_LINES: lines received while the tool ran
+#   _MCP_EOF_DRAIN: 1 when stdin reached EOF, so the server loop stops after this dispatch
+#   _MCP_PARTIAL_FILE: names the file this function writes a handoff fragment to
+# Outputs:
+#   Writes the fragment in hand when an uncancelled call ends to the file
+#   _MCP_PARTIAL_FILE names; nothing when there is none
 _await_tool_call() {
     local id="$1"
     local pid="$2"
@@ -1442,14 +1608,16 @@ _await_tool_call() {
 # The hook gets the call's MCP_CALL_TMPDIR, so it can read what the call
 # recorded there; it runs before the call's group is signalled and before the
 # call root is removed.
-# Args: $1 = tool name, $2 = the call's arguments JSON. The teardown that runs
-#       from a signal handler passes an empty string: it reads the tool's name
-#       and process group out of the in-flight file, which records no
-#       arguments. $3 = the call root, which the caller has already checked;
-#       when it is empty, the hook runs with MCP_CALL_TMPDIR unset rather than
-#       set to an empty path. $4 = the output path the caller derived that
-#       root from: a non-empty path with an empty root is logged as refused,
-#       here, because only this function knows whether a hook is defined.
+# Arguments:
+#   $1: tool name
+#   $2: the call's arguments JSON; the teardown that runs from a signal handler
+#       passes an empty string because it reads the tool's name and process
+#       group out of the in-flight file, which records no arguments
+#   $3: the call root, which the caller has already checked; when it is empty,
+#       the hook runs with MCP_CALL_TMPDIR unset rather than set to an empty path
+#   $4: the output path the caller derived that root from; a non-empty path with
+#       an empty root is logged as refused here, because only this function
+#       knows whether a hook is defined
 _run_cancel_hook() {
     local tool_name="$1"
     local arguments="$2"
@@ -1499,9 +1667,12 @@ _run_cancel_hook() {
 # The caller spawns the job itself: a function wrapped around the job's body
 # adds a frame, and with errtrace on the ERR trap fires once more at that frame
 # (probed on bash 5.3).
-# Args: $1 = the job's pid, which is the group id it leads,
-#       $2 = what the WARN lines call the job, $3 = the verb its non-zero
-#       status is logged with
+# Arguments:
+#   $1: the job's pid, which is the group id it leads
+#   $2: what the WARN lines call the job
+#   $3: the verb its non-zero status is logged with
+# Returns:
+#   0 always; the job cannot change its caller's outcome
 _mcp_reap_with_grace() {
     local pid="$1"
     local label="$2"
@@ -1555,12 +1726,13 @@ _mcp_close_protocol_fds() {
 # id. Accepted cost of that order — a teardown racing the same sliver removes
 # the call's files without signalling, and the lifeline sentinel remains the
 # containment backstop. docs/architecture.md §The in-flight record.
-# Args: $1 = the wrapper's pid, which is the group id it leads,
-#       $2 = the call's tool name, $3 = the call's output file path. The last
-#       two are empty when the group is not the call's own — the cancel hook's
-#       group is a group of its own, and the record names the call's — and a
-#       tombstone is written only when both are non-empty, on the server loop
-#       only, where a trap can read the record.
+# Arguments:
+#   $1: the wrapper's pid, which is the group id it leads
+#   $2: the call's tool name
+#   $3: the call's output file path; the last two are empty when the group is
+#       not the call's own (the cancel hook's group is a group of its own, and
+#       the record names the call's), and a tombstone is written only when both
+#       are non-empty, on the server loop only, where a trap can read the record
 _kill_tool_group() {
     local pid="$1"
     local tool_name="$2"
@@ -1586,8 +1758,9 @@ _kill_tool_group() {
 # root from it and reads no file through it.
 # The root is named into a caller variable rather than printed, so no caller
 # pays a subshell fork for the check.
-# Args: $1 = the name of the variable to set, which the caller declares local,
-#       $2 = the output path
+# Arguments:
+#   $1: the name of the variable to set, which the caller declares local
+#   $2: the output path
 # Returns: 0 when the path names a call root, else 1
 _mcp_call_root_of() {
     local out_var="$1"
@@ -1615,7 +1788,8 @@ _mcp_call_root_of() {
 # failure is logged and never returned: it must not change the call's outcome
 # (a response still goes out, a cancelled call still gets none), and under
 # `set -o posix` a failing command in the dispatch would end the server instead.
-# Args: $1 = the call root, an absolute path
+# Arguments:
+#   $1: the call root, an absolute path
 # Returns: 0
 _mcp_remove_call_root() {
     local root="$1"
@@ -1661,8 +1835,11 @@ _mcp_remove_call_root() {
 # which the hook cannot reach, or the hook's own status in `$?`, which is
 # recorded as one at once.
 # docs/server-contract.md §Running a step before every tool.
-# Args: $1 = tool function name, $2 = tool name, $3 = the call's arguments JSON,
-#       $4 = the call root, which holds the hook's capture file and markers
+# Arguments:
+#   $1: tool function name
+#   $2: tool name
+#   $3: the call's arguments JSON
+#   $4: the call root, which holds the hook's capture file and markers
 # Outputs: a failed hook's captured output on stdout, which the wrapper has
 #          pointed at the call's output file; otherwise the tool's stdout.
 # Returns: the hook's status when it is non-zero, else the tool's status
@@ -1758,7 +1935,10 @@ _mcp_run_tool() {
 # The pid recorded in a call's sentinel file. Empty when no record was written —
 # no lifeline, or the wrapper had not reached it yet — which a grace poll reads
 # as "unknown" and falls back to the group's raw liveness.
-# Args: $1 = the sentinel pid file path
+# Arguments:
+#   $1: the sentinel pid file path
+# Outputs:
+#   The recorded pid on stdout, or empty when no record was written
 _sentinel_pid_for() {
     local sentinel_file="$1"
     local sentinel_pid=""
@@ -1785,7 +1965,11 @@ _sentinel_pid_for() {
 # as empty it would end the caller's grace loop at once and skip the SIGKILL
 # after it, leaving a tool that ignores TERM alive.
 # docs/architecture.md §Cancellation.
-# Args: $1 = group id, $2 = sentinel pid (empty when unknown)
+# Arguments:
+#   $1: group id
+#   $2: sentinel pid (empty when unknown)
+# Returns:
+#   0 when a live member other than the sentinel exists, 1 otherwise
 _tool_group_has_live_member() {
     local pgid="$1"
     local sentinel_pid="$2"
@@ -1814,7 +1998,12 @@ _tool_group_has_live_member() {
 # _MCP_CANCEL_GRACE_SECONDS to exit, and SIGKILL the group if one outlasts the
 # grace. The caller checks the group is still there before calling, and reaps
 # the leader itself where it is that caller's child.
-# Args: $1 = group id, $2 = sentinel pid (empty when unknown), $3 = tool name
+# Arguments:
+#   $1: group id
+#   $2: sentinel pid (empty when unknown)
+#   $3: tool name
+# Returns:
+#   0
 _mcp_term_group_with_grace() {
     local pgid="$1"
     local sentinel_pid="$2"
@@ -1842,8 +2031,12 @@ _mcp_term_group_with_grace() {
 # cannot wedge the server; the grace is measured against the group's live
 # members other than the sentinel, so a tool that dies on the first TERM is
 # reaped at once rather than two seconds later.
-# Args: $1 = tool name, $2 = child pid, $3 = original arguments JSON,
-#       $4 = in-flight request id (JSON), $5 = tool output file
+# Arguments:
+#   $1: tool name
+#   $2: child pid
+#   $3: original arguments JSON
+#   $4: in-flight request id (JSON)
+#   $5: tool output file
 _teardown_tool_call() {
     local tool_name="$1"
     local pid="$2"
@@ -1878,6 +2071,16 @@ _teardown_tool_call() {
     log "INFO" "Cancelled tools/call $id ($tool_name)"
 }
 
+# Parse and route one JSON-RPC request line.
+# Globals:
+#   _MCP_IN_SERVER_LOOP: closes inherited protocol descriptors first when `1`
+# Arguments:
+#   $1: one JSON-RPC line
+# Outputs:
+#   The response line on stdout, or nothing for a notification; ERROR, INFO and
+#   WARN log lines
+# Returns:
+#   0
 process_request() {
     local request="$1"
 
@@ -1938,6 +2141,8 @@ process_request() {
     method_is_string=$(echo "$request" | jq -r '(.method | type) == "string"')
     # A method command substitution would alter is printed JSON-encoded, so it
     # matches no handler, as in handle_tools_call's name read.
+    # This method read and the name read in handle_tools_call are duplicate
+    # copies that must stay in sync.
     method=$(echo "$request" | jq -r 'if (.method | type) == "string" then (.method | if (explode | any(. == 0)) or endswith("\n") then tojson else . end) else "" end')
     # Only an absent params defaults to {}: `//` would substitute it for a
     # present `null` or `false`, and handle_tools_call's object gate would
@@ -2063,6 +2268,12 @@ process_request() {
 # FIFO would end the wait early and kill the group while the server is still
 # alive, and the only writer in this design never writes, so the read ends
 # only at EOF, once the last writer is gone.
+# Arguments:
+#   $1: file descriptor of the lifeline FIFO read end
+# Outputs:
+#   None
+# Returns:
+#   0
 _lifeline_sentinel() {
     local read_fd="$1"
 
@@ -2232,7 +2443,8 @@ _server_teardown() {
 # the teardown finishes its cleanup, and the shell still dies by the signal.
 # Re-raising from here instead would abort that pass part-way, skipping the
 # SIGKILL to the tool group and the removal of the call's files.
-# Args: $1 = the signal name, as the trap spells it
+# Arguments:
+#   $1: the signal name, as the trap spells it
 _mcp_teardown_on_signal() {
     local signal="$1"
 
@@ -2252,6 +2464,23 @@ _mcp_teardown_on_signal() {
     :
 }
 
+# Run the JSON-RPC stdio loop until stdin closes or a signal ends the server.
+# Installs the shutdown traps, creates the per-server temp files and lifeline,
+# and captures the caller's EXIT handler for _server_teardown.
+# Globals:
+#   MCP_CONFIG_FILE, MCP_TOOLS_LIST_FILE, MCP_LOG_FILE, MCP_EXTRA_LOG_FILE,
+#   MCP_LOG_STDERR: configuration read by handlers and log
+#   _MCP_PROTOCOL_FD: private stdout descriptor that receives responses
+#   _MCP_SHUTDOWN_FLAG_FILE, _MCP_INFLIGHT_FILE, _MCP_PARTIAL_FILE,
+#   _MCP_LIFELINE_DIR, _MCP_LIFELINE_FD: per-server state created here
+#   _MCP_IN_SERVER_LOOP: set to 1 while the loop owns stdin
+# Arguments:
+#   None
+# Outputs:
+#   Each response line to _MCP_PROTOCOL_FD; INFO, WARN and ERROR log lines;
+#   temporary files under TMPDIR
+# Returns:
+#   0 after the loop teardown when stdin closes
 run_mcp_server() {
     log "INFO" "MCP Server starting..."
 

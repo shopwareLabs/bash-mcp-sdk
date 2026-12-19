@@ -13,10 +13,10 @@ One file, `lib/mcpserver_core.sh`. It sources nothing and needs `jq`, plus `ps` 
 
 ## 📌 Requirements
 
-- Bash 5.1+ — sourcing the file under an older Bash is refused.
-- `jq` 1.7+ — below that floor, jq parses every number to a double. The validator's `integer` check then cannot see a fraction the double rounded away.
-- `ps` and `mkfifo` — the tool lifecycle. `run_mcp_server` creates the lifeline with `mkfifo` as it starts, and `ps` is reached only once a tool runs. BusyBox ships both, so an Alpine consumer needs no procps (why the code reads a full `ps` listing is in `docs/architecture.md` §Cancellation).
-- `/dev/stdin` — the SDK reads a tool result's text through it. On Linux it is a link into `/proc`.
+- Bash 5.1+: sourcing the file under an older Bash is refused.
+- `jq` 1.7+: below that floor, jq parses every number to a double. The validator's `integer` check then cannot see a fraction the double rounded away.
+- `ps` and `mkfifo`: the tool lifecycle. `run_mcp_server` creates the lifeline with `mkfifo` as it starts, and `ps` is reached only once a tool runs. BusyBox ships both, so an Alpine consumer needs no procps (why the code reads a full `ps` listing is in `docs/architecture.md` §Cancellation).
+- `/dev/stdin`: the SDK reads a tool result's text through it. On Linux it is a link into `/proc`.
 
 Sourcing the file checks the first two floors. A Bash below 5.1, a `jq` that is missing or cannot run, or a `jq` below 1.7 is refused on stderr. The refusal names the requirement and, where there is one, the version found. It adds remediation for the platform: its package manager's command where one can be determined, and a generic line otherwise.
 
@@ -70,7 +70,7 @@ Set by the SDK for a call, not by the consumer:
 |---|---|---|
 | `MCP_CALL_TMPDIR` | `mcp_before_tool_call`, the tool function and what it starts, `tool_<name>_cancel` | A directory private to the call, removed when the call ends. See [Per-call files](./docs/server-contract.md#per-call-files). |
 
-Methods handled: `initialize`, `tools/list`, `tools/call` and `ping`; `resources/list` and `resources/templates/list` for a server that opts in, with the answers for every other case in [Empty resources discovery](./docs/server-contract.md#empty-resources-discovery); the notifications `notifications/initialized` and `notifications/cancelled`. A request for any other method returns `-32601`; a notification for one is logged and ignored.
+Methods handled: `initialize`, `tools/list`, `tools/call` and `ping`, plus `resources/list` and `resources/templates/list` for a server that opts in. The answers for every other case are in [Empty resources discovery](./docs/server-contract.md#empty-resources-discovery). The notifications handled are `notifications/initialized` and `notifications/cancelled`; any other request returns `-32601`. A notification for another method is logged and ignored.
 
 How a missing configuration file, an invalid `id`, a non-string `method` and a malformed line are answered: [Configuration files and protocol handling](./docs/server-contract.md#configuration-files-and-protocol-handling).
 
@@ -159,11 +159,15 @@ Or run it in containers, which need Docker:
 
 Set `BASE_IMAGE_DEBIAN` or `BASE_IMAGE_ALPINE` to override that build's base image. Set `JQ_VERSION` to install that upstream static jq release instead of the distro package. Set `BATS_TEST_TIMEOUT` to change the per-test timeout in seconds (default 90).
 
-Debian is the glibc/GNU run. Alpine adds only Bash and jq to musl/busybox, so a suite that leans on a tool the dev machine happens to carry fails there. The `bash-<major>.<minor>` legs run the same suite on the official Bash images the CI `test` matrix uses, 5.1 and 5.3, and fail when the image's Bash is not the named one. Debian and Alpine run their distro Bash, 5.2 at the default base images.
+Debian is the glibc/GNU run. Alpine adds only Bash and jq to musl/busybox, so a suite that leans on a dev-machine tool fails there.
+
+The `bash-<major>.<minor>` legs run the same suite on the official Bash images CI uses, 5.1 and 5.3. A leg fails when the image's Bash is not the named one. Debian and Alpine run their distro Bash, 5.2 at the default base images.
 
 Every leg gates, in bare and named runs alike.
 
-The pre-flight block must also parse under the Bash versions it rejects. CI runs `tests/preflight.bats` on the `bash:3.2` and `bash:5.0` images with `REQUIRE_OLD_BASH=1`, which makes the end-to-end old-Bash case fail instead of skipping. The suite cannot run under a Bash below the floor, so the job installs a current Bash at `/bin/bash` and leaves the image's old Bash at `/usr/local/bin/bash`. The `old-bash-preflight` job in `.github/workflows/ci.yml` holds the exact command.
+The pre-flight block must also parse under the Bash versions it rejects. CI runs `tests/preflight.bats` on the `bash:3.2` and `bash:5.0` images. It sets `REQUIRE_OLD_BASH=1`, which makes the end-to-end old-Bash case fail instead of skipping.
+
+The suite cannot run under a Bash below the floor. The job therefore installs a current Bash at `/bin/bash` and leaves the image's old Bash at `/usr/local/bin/bash`. The `old-bash-preflight` job in `.github/workflows/ci.yml` holds the exact command.
 
 Lint with ShellCheck before pushing:
 
@@ -174,10 +178,10 @@ find lib tests scripts .github/scripts -type f \( -name '*.sh' -o -name '*.bats'
 
 ## 🚫 Not Supported
 
-- MCP resources and prompts — tools only ([why they are not planned](./docs/server-contract.md#why-resources-and-prompts-are-not-planned)). The one exception is the [empty resources discovery](./docs/server-contract.md#empty-resources-discovery).
+- MCP resources and prompts: tools only ([why they are not planned](./docs/server-contract.md#why-resources-and-prompts-are-not-planned)). The one exception is the [empty resources discovery](./docs/server-contract.md#empty-resources-discovery).
 - Transports other than stdio
 - Concurrent request handling; the server loop is strictly sequential
-- A request `id`, `method` or tool name larger than the OS command-line argument limit: the request can go unanswered and the server can exit with status 126
+- A request `id`, `method` or tool name larger than the OS command-line argument limit: the request can go unanswered. The server can exit with status 126
 - Running the tool command anywhere but the local shell. Container, VM, and remote execution are a consumer concern; this SDK dispatches to a Bash function and nothing more.
 
 ## ⚖️ License

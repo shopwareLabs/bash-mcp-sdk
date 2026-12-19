@@ -186,10 +186,14 @@ BODY
 printf 'startup noise\n' >&"${_MCP_PROTOCOL_FD}"
 BODY
 
-    run mcp_start_server "${BATS_TEST_TMPDIR}/noisy.sh"
+    local start_output="${BATS_TEST_TMPDIR}/noisy-start.out"
+    local start_status=0
+    mcp_start_server "${BATS_TEST_TMPDIR}/noisy.sh" >"${start_output}" 2>&1 || start_status=$?
 
-    assert_equal "${status}" 1
-    assert_output --regexp 'server [0-9]+ wrote to the protocol stream during startup'
+    assert_equal "${start_status}" 1
+    run cat "${start_output}"
+    assert_success
+    assert_output --partial "mcp_start_server: server ${MCP_SERVER_PID} wrote to the protocol stream during startup"
     assert_output --partial 'startup noise'
 }
 
@@ -217,10 +221,14 @@ BODY
     write_fixture_files '{"tools": []}'
     write_server "${BATS_TEST_TMPDIR}/dies.sh" <<< 'echo "startup refused" >&2; exit 1'
 
-    run mcp_start_server "${BATS_TEST_TMPDIR}/dies.sh"
+    local start_output="${BATS_TEST_TMPDIR}/dies-start.out"
+    local start_status=0
+    mcp_start_server "${BATS_TEST_TMPDIR}/dies.sh" >"${start_output}" 2>&1 || start_status=$?
 
-    assert_equal "${status}" 1
-    assert_output --regexp 'server [0-9]+ exited during startup'
+    assert_equal "${start_status}" 1
+    run cat "${start_output}"
+    assert_success
+    assert_output --partial "mcp_start_server: server ${MCP_SERVER_PID} exited during startup"
     assert_output --partial 'startup refused'
 }
 

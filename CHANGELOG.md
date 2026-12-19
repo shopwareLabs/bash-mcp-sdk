@@ -6,7 +6,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- A server that declares a `capabilities.resources` object in `MCP_CONFIG_FILE` answers `resources/list` with `{"resources":[]}` and `resources/templates/list` with `{"resourceTemplates":[]}`. The request's `params` must be an object: any other type answers `-32602 Invalid params: expected an object`, and an object with a `cursor` member answers `-32602 Invalid params: cursor is not valid: this server issues no cursor`, because the server issues no cursor. Both methods answer `-32601 Method not found: <method>`, as before and whatever the `params`, when `capabilities.resources` is absent or is not an object, and `-32603 Cannot read server configuration: <file>` when the configuration cannot be read or its capability check fails. `resources/read`, `resources/subscribe` and the prompts methods still answer `-32601`. `initialize` echoes `capabilities` as configured and the SDK does not check its members, so a server should declare `"resources": {}`, not `subscribe` or `listChanged`, which it does not implement. The handlers are public functions, `handle_resources_list` and `handle_resources_templates_list`, each taking the request id and the params as JSON.
+- A server that declares a `capabilities.resources` object in `MCP_CONFIG_FILE` answers `resources/list` with `{"resources":[]}` and `resources/templates/list` with `{"resourceTemplates":[]}`. The request's `params` must be an object. Any other type answers `-32602 Invalid params: expected an object`. An object with a `cursor` member answers `-32602 Invalid params: cursor is not valid: this server issues no cursor`, because the server issues no cursor.
+
+  Both methods answer `-32601 Method not found: <method>`, as before and whatever the `params`, when `capabilities.resources` is absent or is not an object. They answer `-32603 Cannot read server configuration: <file>` when the configuration cannot be read or its capability check fails. `resources/read`, `resources/subscribe` and the prompts methods still answer `-32601`. `initialize` echoes `capabilities` as configured and the SDK does not check its members.
+
+  A server should therefore declare `"resources": {}`, not `subscribe` or `listChanged`, which it does not implement. The handlers are public functions, `handle_resources_list` and `handle_resources_templates_list`, each taking the request id and the params as JSON.
 
 ### Changed
 
@@ -14,7 +18,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
-- A signal that arrived between a dispatched call's `mktemp -d` and the write of its in-flight record ended the dispatch shell and left an `mcp-call.*` root under `TMPDIR` with no record for the server's teardown to find. A dispatch under `run_mcp_server`, including a replayed deferred call, now installs a handler for `INT`, `TERM`, `HUP` and `PIPE` before creating the root: before a wrapper exists it removes the root, and once a wrapper exists it writes the complete in-flight record so the server's teardown stops the group and removes the root. The call root's `mktemp` runs with those signals ignored so it returns the path for the handler to remove. Direct and nested calls keep the previous behavior.
+- A signal that arrived between a dispatched call's `mktemp -d` and the write of its in-flight record ended the dispatch shell. It left an `mcp-call.*` root under `TMPDIR` with no record for the server's teardown to find. A dispatch under `run_mcp_server`, including a replayed deferred call, now installs a handler for `INT`, `TERM`, `HUP` and `PIPE` before creating the root.
+
+  The handler removes the root before a wrapper exists. Once a wrapper exists, the handler writes the complete in-flight record. The server's teardown then stops the group and removes the root. The call root's `mktemp` runs with those signals ignored so it returns the path for the handler to remove.
+
+  Direct and nested calls keep the previous behavior.
 
 ## [6.0.0] - 2026-10-15
 
