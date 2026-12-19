@@ -616,9 +616,9 @@ BODY
     record="${BATS_TEST_TMPDIR}/inflight"
     : > "${record}"
     handler_case() {
-        local call_root="$1" output_file="$1/output" pid="" prior_bang="" tool_name=slow
+        local call_root="$1" output_file="$1/output" pid="" prior_bang="${!-}" tool_name=slow
         _MCP_INFLIGHT_FILE="${record}"
-        sleep 30 &
+        sleep 30 >/dev/null 2>&1 &
         printf '%s\n' "$!" > "${BATS_TEST_TMPDIR}/bg.pid"
         _mcp_dispatch_signal
     }
@@ -639,7 +639,9 @@ BODY
     local root
     root="$(mktemp -d "${TMPDIR}/mcp-call.XXXXXX")"
     handler_case() {
-        local call_root output_file="" pid="" prior_bang="" tool_name=slow
+        # The snapshot is what handle_tools_call takes: a subshell inherits the
+        # parent's $!, so a fixed empty value would read as a started wrapper.
+        local call_root output_file="" pid="" prior_bang="${!-}" tool_name=slow
         call_root="$(basename "$1")"
         cd "${TMPDIR}"
         _MCP_INFLIGHT_FILE="${BATS_TEST_TMPDIR}/inflight"
@@ -656,7 +658,7 @@ BODY
     # shellcheck source=../lib/mcpserver_core.sh
     source "${REPO_ROOT}/lib/mcpserver_core.sh"
     handler_case() {
-        local call_root="mktemp: failed to create directory via template" output_file="" pid="" prior_bang="" tool_name=slow
+        local call_root="mktemp: failed to create directory via template" output_file="" pid="" prior_bang="${!-}" tool_name=slow
         _MCP_INFLIGHT_FILE="${BATS_TEST_TMPDIR}/inflight"
         _mcp_dispatch_signal
     }
