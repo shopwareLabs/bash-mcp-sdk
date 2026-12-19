@@ -7,4 +7,7 @@ cd "${SCRIPT_DIR}/.." || exit 1
 
 find lib tests scripts .github/scripts -type f \
     \( -name '*.sh' -o -name '*.bats' -o -name '*.bash' \) \
+    ! -path scripts/shellcheck.sh \
     -exec shellcheck --shell=bash --format=gcc {} +
+# --shell=bash overrides this file's shebang, so lint it as POSIX sh here.
+shellcheck --shell=sh --format=gcc scripts/shellcheck.sh

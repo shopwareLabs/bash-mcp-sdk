@@ -28,15 +28,6 @@ fail() {
     exit 1
 }
 
-SHELLCHECK_VERSION_FILE="${REPO_ROOT}/.shellcheck-version"
-if [[ ! -f "${SHELLCHECK_VERSION_FILE}" ]]; then
-    fail "missing ${SHELLCHECK_VERSION_FILE}"
-fi
-SHELLCHECK_VERSION="$(cat "${SHELLCHECK_VERSION_FILE}")"
-if [[ -z "${SHELLCHECK_VERSION}" ]]; then
-    fail "empty ${SHELLCHECK_VERSION_FILE}"
-fi
-SHELLCHECK_IMAGE="koalaman/shellcheck-alpine:${SHELLCHECK_VERSION}"
 
 record_stage() {
     STAGE_NAMES+=("$1")
@@ -92,17 +83,28 @@ build_image() {
 # Run ShellCheck through scripts/shellcheck.sh in the pinned shellcheck-alpine
 # image.
 # Globals:
-#   REPO_ROOT, SHELLCHECK_IMAGE
+#   REPO_ROOT
 # Arguments:
 #   None
 # Returns:
 #   The docker run status
 run_shellcheck_stage() {
-    printf '%s\n' "==> ShellCheck (${SHELLCHECK_IMAGE})"
+    local version_file="${REPO_ROOT}/.shellcheck-version"
+    local version
+    local shellcheck_image
+    if [[ ! -f "${version_file}" ]]; then
+        fail "missing ${version_file}"
+    fi
+    version="$(cat "${version_file}")"
+    if [[ -z "${version}" ]]; then
+        fail "empty ${version_file}"
+    fi
+    shellcheck_image="koalaman/shellcheck-alpine:${version}"
+    printf '%s\n' "==> ShellCheck (${shellcheck_image})"
     docker run --rm \
         -v "${REPO_ROOT}:/repo:ro" \
         -w /repo \
-        "${SHELLCHECK_IMAGE}" \
+        "${shellcheck_image}" \
         sh /repo/scripts/shellcheck.sh
 }
 
