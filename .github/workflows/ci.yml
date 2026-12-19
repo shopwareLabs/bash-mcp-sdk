@@ -28,6 +28,8 @@ jobs:
             \( -name '*.sh' -o -name '*.bats' -o -name '*.bash' \) \
             -exec shellcheck --shell=bash --format=gcc {} +
 
+  # No leg sets continue-on-error, so a failing leg fails the workflow. The
+  # per-test timeout and the GHCR image cache apply to this matrix only.
   test:
     name: BATS (${{ matrix.distro }})
     runs-on: ubuntu-latest

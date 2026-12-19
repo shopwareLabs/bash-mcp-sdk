@@ -1,6 +1,6 @@
 # bash-mcp-sdk — Agent Guide
 
-The SDK is one vendored file, `lib/mcpserver_core.sh`; `README.md` is the human-facing reference.
+The SDK is one vendored file, `lib/mcpserver_core.sh`; `README.md` is the human-facing reference. Read the section a task touches rather than working from this file alone.
 
 ## Before editing
 
