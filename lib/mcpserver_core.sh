@@ -799,8 +799,8 @@ _reset_tool_dispatch_state() {
 }
 
 # Clean up a dispatch shell that a signal ends between call-root creation and the
-# in-flight record. Installed by handle_tools_call for INT TERM HUP PIPE on the
-# server loop only, ahead of root creation. No wrapper started: the root is
+# in-flight record. Installed by handle_tools_call for INT TERM HUP PIPE when a
+# server's in-flight record file exists, ahead of root creation. No wrapper started: the root is
 # removed here. A wrapper started, including in the gap between the `&` and the
 # pid assignment: the complete in-flight record is written and the root is left
 # for `_server_teardown`. docs/architecture.md §The in-flight record.
@@ -823,7 +823,9 @@ _mcp_dispatch_signal() {
     if [[ -n "$root" && "$root" != /* ]]; then
         root="$PWD/$root"
     fi
-    if [[ -n "$root" ]]; then
+    # A failed mktemp leaves its error text in call_root; only a directory that
+    # exists is a root to remove.
+    if [[ -n "$root" && -d "$root" ]]; then
         _mcp_remove_call_root "$root"
     fi
     exit 0
@@ -927,7 +929,9 @@ handle_tools_call() {
     local pid=""
     local prior_bang="${!-}"
     local dispatch_signal_trapped=0
-    if [[ "${_MCP_IN_SERVER_LOOP:-0}" == "1" && -n "${_MCP_INFLIGHT_FILE:-}" ]]; then
+    # The record file, not the loop flag, gates this: a deferred replay clears the
+    # flag but still runs under the server and still needs a record.
+    if [[ -n "${_MCP_INFLIGHT_FILE:-}" ]]; then
         trap '_mcp_dispatch_signal' INT TERM HUP PIPE
         dispatch_signal_trapped=1
     fi
@@ -1013,7 +1017,7 @@ handle_tools_call() {
     # trap can read them back: the main shell cannot see inside the command
     # substitution this dispatches in, and the output file's path exists nowhere
     # else once this dispatch is gone. docs/architecture.md §The in-flight record.
-    if [[ "${_MCP_IN_SERVER_LOOP:-0}" == "1" && -n "${_MCP_INFLIGHT_FILE:-}" ]]; then
+    if [[ -n "${_MCP_INFLIGHT_FILE:-}" ]]; then
         printf '%s %s %s\n' "$pid" "$tool_name" "$output_file" > "${_MCP_INFLIGHT_FILE}"
     fi
 

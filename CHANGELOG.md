@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
-- A signal that arrived between a dispatched call's `mktemp -d` and the write of its in-flight record ended the dispatch shell and left an `mcp-call.*` root under `TMPDIR` with no record for the server's teardown to find. A server-loop dispatch now installs a handler for `INT`, `TERM`, `HUP` and `PIPE` before creating the root: before a wrapper exists it removes the root, and once a wrapper exists it writes the complete in-flight record so the server's teardown stops the group and removes the root. The call root's `mktemp` runs with those signals ignored so it returns the path for the handler to remove. Direct and nested calls keep the previous behavior.
+- A signal that arrived between a dispatched call's `mktemp -d` and the write of its in-flight record ended the dispatch shell and left an `mcp-call.*` root under `TMPDIR` with no record for the server's teardown to find. A dispatch under `run_mcp_server`, including a replayed deferred call, now installs a handler for `INT`, `TERM`, `HUP` and `PIPE` before creating the root: before a wrapper exists it removes the root, and once a wrapper exists it writes the complete in-flight record so the server's teardown stops the group and removes the root. The call root's `mktemp` runs with those signals ignored so it returns the path for the handler to remove. Direct and nested calls keep the previous behavior.
 
 ## [6.0.0] - 2026-10-15
 

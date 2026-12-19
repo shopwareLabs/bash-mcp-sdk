@@ -36,13 +36,6 @@ setup() {
 }
 
 teardown() {
-    # An isolated server left mid-call by a failed assertion can be blocked in
-    # its dispatch, where a TERM to the server pid alone waits for the call to
-    # finish. Kill the group first so no dispatch or stub outlives the test.
-    local server_pgid="${MCP_SERVER_PGID:-}"
-    if [[ -n "$server_pgid" ]] && kill -0 -- "-$server_pgid" 2>/dev/null; then
-        kill -KILL -- "-$server_pgid" 2>/dev/null || true
-    fi
     mcp_stop_server
     # A decoy group a test started is killed here, so a failed assertion before
     # the end of the body cannot leave its sleeper running.
@@ -400,80 +393,134 @@ BODY
     assert_equal "${status}" 143
 }
 
-@test "SIGTERM between call-root creation and wrapper spawn leaves no call root behind" {
+# A signal that ends a call's setup must leave no mcp-call.* root. Each helper
+# stalls the dispatch at one setup step, sends the signal to the server's
+# process group, and expects the server gone with no root and no process left.
+
+_setup_signal_server() {
     export TMPDIR="${BATS_TEST_TMPDIR}/tmp"
     mkdir -p "${TMPDIR}"
-    write_fixture_files '{"tools": [{"name": "trivial", "inputSchema": {"type": "object"}}]}'
-    local server="${BATS_TEST_TMPDIR}/setup_signal_server.sh"
-    write_server "${server}" <<'BODY'
+    write_fixture_files '{"tools": [{"name": "trivial", "inputSchema": {"type": "object"}}, {"name": "gated", "inputSchema": {"type": "object"}}]}'
+    SETUP_SIGNAL_SERVER="${BATS_TEST_TMPDIR}/setup_signal_server.sh"
+    export RELEASE_FILE="${BATS_TEST_TMPDIR}/release"
+    export STARTED_FILE="${BATS_TEST_TMPDIR}/gated.started"
+    write_server "${SETUP_SIGNAL_SERVER}" <<'BODY'
 tool_trivial() {
     printf 'ran\n'
 }
+tool_gated() {
+    printf 'started\n' > "${STARTED_FILE}"
+    while [[ ! -e "${RELEASE_FILE}" ]]; do sleep 0.1; done
+    printf 'ran\n'
+}
 BODY
+}
 
-    # Stall the call after mktemp created the root and before the wrapper
-    # starts, at the mkdir that creates MCP_CALL_TMPDIR inside it. The test's
-    # own mkdir already ran; every other caller passes through to the real one.
-    local real_mkdir marker
+_assert_signal_cleans_setup() {
+    local signal="$1"
+    kill -"${signal}" -- "-${MCP_SERVER_PGID}" 2>/dev/null || true
+    run mcp_wait_for_exit "${MCP_SERVER_PID}" 5
+    assert_success
+    run mcp_wait_for_server_procs "${SETUP_SIGNAL_SERVER}" exact 0 5
+    assert_success
+    run mcp_wait_for_call_roots "${TMPDIR}" 0 5
+    assert_success
+}
+
+# The mkdir that creates MCP_CALL_TMPDIR runs after the root exists and before
+# the wrapper starts. Every other mkdir passes through to the real one.
+_stall_call_tmpdir_mkdir() {
+    local real_mkdir marker="$1"
     real_mkdir="$(command -v mkdir)"
-    marker="${BATS_TEST_TMPDIR}/mkdir.blocked"
     put_stub_on_path mkdir "$(printf 'case "$*" in\n  *mcp-call.*/tmp*)\n    echo blocked > %q\n    sleep 30\n    ;;\n  *)\n    exec %q "$@"\n    ;;\nesac' "${marker}" "${real_mkdir}")"
+}
 
-    mcp_start_server_isolated "${server}"
+_signal_between_root_and_spawn() {
+    local signal="$1" marker
+    _setup_signal_server
+    marker="${BATS_TEST_TMPDIR}/mkdir.blocked"
+    _stall_call_tmpdir_mkdir "${marker}"
+    mcp_start_server_isolated "${SETUP_SIGNAL_SERVER}"
     mcp_send "$(mcp_tools_call_request 801 trivial '{}')"
-
     run mcp_wait_for_file "${marker}" 5
     assert_success
     run mcp_wait_for_call_roots "${TMPDIR}" 1 5
     assert_success
+    _assert_signal_cleans_setup "${signal}"
+}
 
-    kill -TERM -- "-${MCP_SERVER_PGID}" 2>/dev/null || true
+@test "SIGTERM between call-root creation and wrapper spawn leaves no call root behind" {
+    _signal_between_root_and_spawn TERM
+}
 
-    run mcp_wait_for_exit "${MCP_SERVER_PID}" 5
-    assert_success
-    run mcp_wait_for_server_procs "${server}" exact 0 5
-    assert_success
-    run mcp_wait_for_call_roots "${TMPDIR}" 0 5
-    assert_success
+@test "SIGHUP between call-root creation and wrapper spawn leaves no call root behind" {
+    _signal_between_root_and_spawn HUP
+}
+
+@test "SIGINT between call-root creation and wrapper spawn leaves no call root behind" {
+    _signal_between_root_and_spawn INT
+}
+
+@test "SIGPIPE between call-root creation and wrapper spawn leaves no call root behind" {
+    _signal_between_root_and_spawn PIPE
 }
 
 @test "SIGTERM during mktemp lets the root be returned and then removes it" {
-    export TMPDIR="${BATS_TEST_TMPDIR}/tmp"
-    mkdir -p "${TMPDIR}"
-    write_fixture_files '{"tools": [{"name": "trivial", "inputSchema": {"type": "object"}}]}'
-    local server="${BATS_TEST_TMPDIR}/mktemp_signal_server.sh"
-    write_server "${server}" <<'BODY'
-tool_trivial() {
-    printf 'ran\n'
-}
-BODY
-
-    # Hold the call root's mktemp open after the real mktemp has created the
-    # directory. The dispatch's mktemp ignore wrapper must keep this stub and
-    # its sleep alive through the group signal so the root path comes back and
-    # the dispatch handler can remove it.
-    local real_mktemp marker
+    _setup_signal_server
+    # The stub creates the root with the real mktemp, then holds the path back
+    # until the test has signalled, so the signal always lands inside mktemp.
+    # The dispatch's signal-ignoring wrapper must keep the stub alive through
+    # the group signal so the path comes back and the handler removes the root.
+    local real_mktemp marker release
     real_mktemp="$(command -v mktemp)"
     marker="${BATS_TEST_TMPDIR}/mktemp.blocked"
+    release="${BATS_TEST_TMPDIR}/mktemp.release"
     # shellcheck disable=SC2016 # the stub is run by /bin/sh, so its "$@" and "$?" stay literal here.
-    put_stub_on_path mktemp "$(printf 'case "$*" in\n  *mcp-call.*)\n    path=$(%q "$@") || exit $?\n    echo blocked > %q\n    sleep 1\n    printf "%%s\\n" "$path"\n    ;;\n  *)\n    exec %q "$@"\n    ;;\nesac' "${real_mktemp}" "${marker}" "${real_mktemp}")"
+    put_stub_on_path mktemp "$(printf 'case "$*" in\n  *mcp-call.*)\n    path=$(%q "$@") || exit $?\n    echo blocked > %q\n    while [ ! -e %q ]; do sleep 0.1; done\n    printf "%%s\\n" "$path"\n    ;;\n  *)\n    exec %q "$@"\n    ;;\nesac' "${real_mktemp}" "${marker}" "${release}" "${real_mktemp}")"
 
-    mcp_start_server_isolated "${server}"
+    mcp_start_server_isolated "${SETUP_SIGNAL_SERVER}"
     mcp_send "$(mcp_tools_call_request 802 trivial '{}')"
-
     run mcp_wait_for_file "${marker}" 5
     assert_success
     run mcp_wait_for_call_roots "${TMPDIR}" 1 5
     assert_success
 
     kill -TERM -- "-${MCP_SERVER_PGID}" 2>/dev/null || true
+    # The server must still be running: the signal is held until mktemp returns.
+    run kill -0 "${MCP_SERVER_PID}"
+    assert_success
+    : > "${release}"
 
     run mcp_wait_for_exit "${MCP_SERVER_PID}" 5
     assert_success
-    run mcp_wait_for_server_procs "${server}" exact 0 5
+    run mcp_wait_for_server_procs "${SETUP_SIGNAL_SERVER}" exact 0 5
     assert_success
     run mcp_wait_for_call_roots "${TMPDIR}" 0 5
     assert_success
+}
+
+@test "SIGTERM between root creation and wrapper spawn of a replayed deferred call leaves no call root behind" {
+    _setup_signal_server
+    local real_mkdir marker armed
+    real_mkdir="$(command -v mkdir)"
+    marker="${BATS_TEST_TMPDIR}/mkdir.blocked"
+    armed="${BATS_TEST_TMPDIR}/mkdir.armed"
+    # Pass through until armed, so only the replayed call stalls.
+    put_stub_on_path mkdir "$(printf 'case "$*" in\n  *mcp-call.*/tmp*)\n    if [ -e %q ]; then\n      echo blocked > %q\n      sleep 30\n    fi\n    ;;\nesac\nexec %q "$@"' "${armed}" "${marker}" "${real_mkdir}")"
+
+    mcp_start_server_isolated "${SETUP_SIGNAL_SERVER}"
+    mcp_send "$(mcp_tools_call_request 803 gated '{}')"
+    run mcp_wait_for_file "${STARTED_FILE}" 5
+    assert_success
+    # Arrives while the first call runs, so the server defers it and replays it
+    # after the first call's response.
+    mcp_send "$(mcp_tools_call_request 804 trivial '{}')"
+    : > "${armed}"
+    : > "${RELEASE_FILE}"
+
+    run mcp_wait_for_file "${marker}" 5
+    assert_success
+    _assert_signal_cleans_setup TERM
 }
 
 @test "a tombstone in-flight record releases the call's files without signalling" {
