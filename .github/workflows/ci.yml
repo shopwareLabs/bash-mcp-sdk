@@ -78,9 +78,7 @@ jobs:
       - name: BATS
         run: ./scripts/test-linux.sh --no-build ${{ matrix.distro }}
 
-  # The old Bash stays at /usr/local/bin/bash for the end-to-end probe; the apk-installed
-  # current Bash at /bin/bash runs BATS. 3.2 is the construct ceiling of the pre-flight block
-  # and 5.0 is the newest Bash below the 5.1 floor.
+  # Pre-flight guards on the two old-Bash images (AGENTS.md §Pre-flight guards).
   old-bash-preflight:
     name: BATS pre-flight (bash:${{ matrix.bash }})
     runs-on: ubuntu-latest
@@ -104,7 +102,7 @@ jobs:
           docker run --rm -e REQUIRE_OLD_BASH=1 -v "$PWD:/repo:ro" -w /repo bash:${{ matrix.bash }} sh -c '
             set -eu
             apk add --no-cache bash jq >/dev/null
-            # /bin first makes `bash` resolve to the apk Bash; BATS dies in setup() under the old one.
+            # /bin first makes `bash` resolve to the apk Bash.
             export PATH=/bin:/usr/bin:/usr/local/bin
             old=$(/usr/local/bin/bash -c "printf %s \"\$BASH_VERSION\"")
             case "$old" in

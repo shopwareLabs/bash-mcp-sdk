@@ -5,6 +5,10 @@ FROM ${BASE_IMAGE}
 
 ARG JQ_VERSION=""
 
+# This gate is stricter than _mcp_jq_meets_floor in lib/mcpserver_core.sh: the
+# image rejects any jq version it cannot fully parse, while the runtime helper
+# admits a distro suffix or non-numeric patch because it decides whether a
+# consumer's server may run.
 # One layer: install bash unless the base carries one (the official bash:<ver> images
 # keep theirs in /usr/local/bin; adding Alpine's would sit at /bin/bash beside it),
 # resolve jq through busybox wget when JQ_VERSION is set.

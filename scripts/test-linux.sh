@@ -7,6 +7,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" > /dev/null && pwd)"
 REPO_ROOT="$(dirname "${SCRIPT_DIR}")"
 SHELLCHECK_IMAGE="koalaman/shellcheck-alpine:v0.11.0"
+# A `bash-<major>.<minor>` CLI leg name: matches `bash-5.1` and `bash-5.3`,
+# not `bash-5`, `bash-5.1.2` or `bash-foo`.
 BASH_LEG_PATTERN='^bash-[0-9]+\.[0-9]+$'
 
 STAGE_NAMES=()
@@ -49,6 +51,14 @@ base_image_for() {
     esac
 }
 
+# Build the test image for <distro> from its Dockerfile and optional base-image
+# and jq version build args.
+# Globals:
+#   REPO_ROOT, JQ_VERSION, BASE_IMAGE_DEBIAN, BASE_IMAGE_ALPINE
+# Arguments:
+#   $1: distro leg (`debian`, `alpine`, or `bash-<major>.<minor>`)
+# Returns:
+#   The docker build status
 build_image() {
     local distro="$1"
     local base_image
@@ -70,6 +80,14 @@ build_image() {
     docker "${args[@]}"
 }
 
+# Run ShellCheck in the pinned shellcheck-alpine image over the same file set
+# and flags as ci.yml's shellcheck job.
+# Globals:
+#   REPO_ROOT, SHELLCHECK_IMAGE
+# Arguments:
+#   None
+# Returns:
+#   The docker run status
 run_shellcheck_stage() {
     printf '%s\n' "==> ShellCheck (${SHELLCHECK_IMAGE})"
     # Uses the same file set and flags as ci.yml's shellcheck job.
@@ -80,7 +98,14 @@ run_shellcheck_stage() {
         sh -c "find lib tests scripts .github/scripts -type f \( -name '*.sh' -o -name '*.bats' -o -name '*.bash' \) -exec shellcheck --shell=bash --format=gcc {} +"
 }
 
-# A bash-* leg that resolves to another Bash would pass without testing the named Bash.
+# A bash-* leg that resolves to another Bash would pass without testing the
+# named Bash.
+# Arguments:
+#   $1: bash leg name (`bash-<major>.<minor>`)
+# Outputs:
+#   An error line on stderr on a mismatch
+# Returns:
+#   0 when the image's Bash matches the named version, 1 otherwise
 verify_bash_version() {
     local distro="$1"
     local expected="${distro#bash-}"
@@ -93,6 +118,14 @@ verify_bash_version() {
     fi
 }
 
+# Build (unless --no-build) and run the BATS suite in one distro container. A
+# bash-<major>.<minor> leg first verifies the image runs the named Bash.
+# Globals:
+#   no_build, REPO_ROOT, BATS_TEST_TIMEOUT, BASH_LEG_PATTERN
+# Arguments:
+#   $1: distro leg (`debian`, `alpine`, or `bash-<major>.<minor>`)
+# Returns:
+#   The docker run status, or 1 when the build or Bash verification fails
 run_distro_stage() {
     local distro="$1"
 

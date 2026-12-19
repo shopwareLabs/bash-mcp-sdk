@@ -54,187 +54,7 @@ setup() {
     #   short  — a property using minLength, which is not enforced
     #   anyof  — an anyOf nested in a property's oneOf branch
     #   rootone — a oneOf at the root schema: exactly one of a and b is required
-    # shellcheck disable=SC2016 # the JSON is a literal: its regex anchors and "$schema" must not expand.
-    write_fixture_files '{
-  "tools": [
-    {
-      "name": "strict",
-      "inputSchema": {
-        "type": "object",
-        "required": ["number"],
-        "properties": {
-          "number": {"type": "string"},
-          "repo": {"type": "string", "enum": ["a/b", "c/d"]},
-          "mode": {"type": "string", "enum": ["development", "production"]}
-        },
-        "additionalProperties": false
-      }
-    },
-    {
-      "name": "loose",
-      "inputSchema": {
-        "type": "object",
-        "properties": { "a": {"type": "string"} }
-      }
-    },
-    {
-      "name": "typed",
-      "inputSchema": {
-        "type": "object",
-        "required": ["name"],
-        "properties": {
-          "name": {"type": "string", "pattern": "^[a-z]+$"},
-          "count": {"type": "integer"},
-          "active": {"type": "boolean"},
-          "tags": {"type": "array", "items": {"type": "string", "enum": ["a", "b", "c"]}}
-        }
-      }
-    },
-    {
-      "name": "union",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "count": {"type": ["integer", "string"]},
-          "choice": {"type": ["string"], "enum": ["a", "b"]},
-          "values": {"type": "array", "items": {"type": ["integer", "string"]}}
-        }
-      }
-    },
-    {
-      "name": "malformed",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "empty": {"type": []},
-          "mixed": {"type": ["string", 7]},
-          "emptyitems": {"type": "array", "items": {"type": []}},
-          "mixeditems": {"type": "array", "items": {"type": ["string", 7]}}
-        }
-      }
-    },
-    {
-      "name": "ranged",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "limit": {"type": "integer", "minimum": 1, "maximum": 50},
-          "score": {"type": "number", "minimum": 1},
-          "above": {"type": "number", "exclusiveMinimum": 0},
-          "below": {"type": "number", "exclusiveMaximum": 100},
-          "untyped": {"minimum": 3},
-          "name": {"type": "string", "pattern": "^[a-z]+$"},
-          "tags": {"type": "array", "items": {"type": "string"}},
-          "mode": {"enum": ["a", "b"]}
-        }
-      }
-    },
-    {
-      "name": "badrange",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "stringbound": {"minimum": "3"},
-          "draft04": {"minimum": 0, "exclusiveMinimum": true}
-        }
-      }
-    },
-    {
-      "name": "options",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "options": {
-            "type": "object",
-            "additionalProperties": {
-              "oneOf": [
-                {"type": "boolean"},
-                {"type": "string"},
-                {"type": "array", "items": {"type": "string"}}
-              ]
-            }
-          }
-        }
-      }
-    },
-    {
-      "name": "nested",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "o": {
-            "type": "object",
-            "required": ["k"],
-            "properties": {
-              "k": {"type": "string", "enum": ["x", "y"]},
-              "n": {"type": "integer"}
-            },
-            "additionalProperties": false
-          },
-          "codes": {"type": "array", "items": {"type": "string", "pattern": "^[A-Z]{3}$"}},
-          "name": {"type": "string", "pattern": "^[a-z]+$"}
-        }
-      }
-    },
-    {
-      "name": "extra",
-      "inputSchema": {
-        "type": "object",
-        "additionalProperties": {"type": "string"}
-      }
-    },
-    {
-      "name": "choice",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "v": {"oneOf": [{"type": "integer"}, {"type": "number"}]}
-        }
-      }
-    },
-    {
-      "name": "annotated",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "Annotated",
-        "description": "A schema carrying annotation keywords.",
-        "type": "object",
-        "properties": {
-          "when": {"type": "string", "format": "date", "description": "A day.", "default": "2020-01-01"}
-        }
-      }
-    },
-    {
-      "name": "short",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "s": {"type": "string", "minLength": 1}
-        }
-      }
-    },
-    {
-      "name": "anyof",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "o": {"oneOf": [{"type": "string"}, {"anyOf": [{"type": "integer"}]}]}
-        }
-      }
-    },
-    {
-      "name": "rootone",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "a": {"type": "string"},
-          "b": {"type": "string"}
-        },
-        "oneOf": [{"required": ["a"]}, {"required": ["b"]}]
-      }
-    }
-  ]
-}'
+    write_fixture_files "$(<"${REPO_ROOT}/tests/fixtures/argument_validation_tools_list.json")"
 
     source "${REPO_ROOT}/lib/mcpserver_core.sh"
 
@@ -997,6 +817,7 @@ _assert_shape_refused() {
     fi
     local marker="${BATS_TEST_TMPDIR}/shape.ran"
     write_fixture_files "$(jq -nc --argjson s "${schema_json}" '{tools: [{name: "shape", inputSchema: $s}]}')"
+    # Sentinel: the body must never run; marker proves it did not.
     tool_shape() { : > "${marker}"; }
     local params
     params=$(jq -nc --argjson a "${arguments_json}" '{name: "shape", arguments: $a}')
@@ -1297,6 +1118,7 @@ AP_SHAPE="a boolean or an object"
 @test "handle_tools_call: an unknown keyword beside a wrong-typed one answers the unenforced-keyword message" {
     local marker="${BATS_TEST_TMPDIR}/shape.ran"
     write_fixture_files '{"tools": [{"name": "shape", "inputSchema": {"type": "object", "properties": {"x": {"minLength": 1, "required": false}}}}]}'
+    # Sentinel: the body must never run; marker proves it did not.
     tool_shape() { : > "${marker}"; }
 
     run handle_tools_call 1 '{"name": "shape", "arguments": {}}'
@@ -1490,6 +1312,7 @@ _assert_rejects_non_object() {
 }
 
 @test "handle_tools_call: a schema using an unenforced keyword returns an isError result, not a dispatch" {
+    # Sentinel: the body must never run; tool_short_ran proves it did not.
     tool_short() { touch "${BATS_TEST_TMPDIR}/tool_short_ran"; }
     local params
     params=$(jq -n -c '{name: "short", arguments: {s: "abc"}}')

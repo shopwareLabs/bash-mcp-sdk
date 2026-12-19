@@ -1233,7 +1233,7 @@ _response_summary() {
     # this one; shellcheck stops reading the `bash -c` script once the
     # `--separate-stderr` flag precedes it, and reports those quotes as a
     # mistake they are not.
-    # shellcheck disable=SC2016
+    # shellcheck disable=SC2016 # the single-quoted script expands $1 and the JSON inside bash -c, not in this shell.
     run --separate-stderr bash -c '
         set -e
         source "$1"

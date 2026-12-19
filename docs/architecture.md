@@ -8,7 +8,7 @@ This document owns the cross-function runtime design of `lib/mcpserver_core.sh`.
 
 `run_mcp_server` owns the client's stdin. Each iteration reads one line, runs `process_request` in a command substitution, and prints a non-empty result. That substitution is a subshell, so no variable a dispatch sets reaches the loop. State that has to cross the boundary travels through files.
 
-`process_request` closes its inherited lifeline descriptor first (§The lifeline). Five gates then run in a fixed order, ahead of any dispatch.
+`process_request` closes its inherited lifeline descriptor first (§The lifeline). The gates then run in a fixed order, ahead of any dispatch.
 
 | Gate | What it tests | Answer when it fails |
 |---|---|---|
@@ -30,13 +30,19 @@ The notification arm sits between the version gate and the id-type gate. An empt
 
 A `notifications/cancelled` that arrives here matches no call, because nothing is in flight between requests. `process_request` logs it and drops it. The cancellation that reaches a running call is read elsewhere (§Cancellation).
 
-The method gate runs after the id-type gate, so the id it echoes is always valid. `process_request` reads `params` with `has("params")`, so only an absent `params` defaults to `{}`. A string method then routes: `initialize`, `tools/list` and `tools/call` go to their handlers, and `resources/list` and `resources/templates/list` go to theirs. Both read `MCP_CONFIG_FILE` on each request and check `params` only after its opt-in check passes; the rules are in `docs/server-contract.md` §Empty resources discovery. `ping` answers an empty result object, and any other method answers `-32601`.
+The method gate runs after the id-type gate, so the id it echoes is always valid. `process_request` reads `params` with `has("params")`, so only an absent `params` defaults to `{}`. A string method then routes: `initialize`, `tools/list` and `tools/call` go to their handlers, and `resources/list` and `resources/templates/list` go to theirs.
+
+Both discovery handlers read `MCP_CONFIG_FILE` on each request. They check `params` only after the opt-in check passes. The rules are in `docs/server-contract.md` §Empty resources discovery.
+
+`ping` answers an empty result object. Any other method answers `-32601`.
 
 ## Tool containment
 
-`handle_tools_call` gates its `params` to an object before it reads `.name` and `.arguments`, so neither extraction can fail on a non-object. A `name` that is absent or not a string answers `-32602 Invalid params: name must be a string` before the name is printed, because `jq -r` prints `null`, `false` and `true` as words the identifier pattern accepts. A tool name that does not match `^[a-zA-Z_][a-zA-Z0-9_]*$` answers `-32602`. `.arguments` is read with `has("arguments")`, so a present `null` or `false` reaches the validator instead of defaulting to `{}`.
+`handle_tools_call` gates its `params` to an object before it reads `.name` and `.arguments`, so neither extraction can fail on a non-object. A `name` that is absent or not a string answers `-32602 Invalid params: name must be a string` before the name is printed. `jq -r` prints `null`, `false` and `true` as words the identifier pattern accepts. A tool name that does not match `^[a-zA-Z_][a-zA-Z0-9_]*$` answers `-32602`.
 
-`_mcp_tool_schema` then looks the name up in the tools list with `.tools[]?`. It reads the list once and returns the entry's schema, and the validator checks the arguments against that schema, so the declaration check and the validation never disagree about what the list holds.
+`.arguments` is read with `has("arguments")`, so a present `null` or `false` reaches the validator instead of defaulting to `{}`.
+
+`_mcp_tool_schema` then looks the name up in the tools list with `.tools[]?`. It reads the list once and returns the entry's schema. The validator checks the arguments against that schema. The declaration check and the validation therefore never disagree about what the list holds.
 
 | Lookup outcome | Answer |
 |---|---|
@@ -46,13 +52,15 @@ The method gate runs after the id-type gate, so the id it echoes is always valid
 | The one entry has no `inputSchema`, or a `null` one | `isError` result |
 | One entry with a schema | continue |
 
-A declared name with no `tool_<name>` function answers `-32601`. The test is `declare -F`, which matches shell functions only, so an executable on `PATH` or an alias of that name never answers for a tool. `_mcp_validate_against_schema` then checks the arguments against the schema the lookup returned. It refuses a schema that uses a keyword it does not enforce, or one whose keywords have the wrong type, as an `isError` result naming the offending paths. `check` runs only on a schema that passed both, so a `//` default there meets an absent keyword and never a wrong-typed one.
+A declared name with no `tool_<name>` function answers `-32601`. The test is `declare -F`, which matches shell functions only. An executable on `PATH` or an alias of that name therefore never answers for a tool.
+
+`_mcp_validate_against_schema` then checks the arguments against the schema the lookup returned. It refuses a schema that uses a keyword it does not enforce, or one whose keywords have the wrong type. That refusal is an `isError` result naming the offending paths. `check` runs only on a schema that passed both, so a `//` default there meets an absent keyword and never a wrong-typed one.
 
 The tool then runs in the background under `set -m`, which gives the job its own process group. `handle_tools_call` saves the shell's `monitor` setting and restores it after the spawn. The job is a wrapper subshell rather than the tool itself. That lets a second process sit in the tool's group and outlive the tool without outliving the group.
 
 The wrapper redirects stdout to the call's output file, stderr to its stderr file, and takes its stdin from `/dev/null`. An inherited stdin would be the client's JSON-RPC stream, and a tool reading it would consume protocol bytes. The wrapper inherits no lifeline descriptor either, because `process_request` closed the dispatch subshell's copy on the way in. Both the wrapper and the sentinel open the lifeline FIFO by path, read-only.
 
-Before the spawn, `handle_tools_call` creates the call root with `mktemp -d` under `TMPDIR`, named `mcp-call.*`. `mktemp -d` creates it exclusively and with mode 700, so no other user can place anything at a name inside it, and every file of the call is written there with a plain `>`. A relative `TMPDIR` produces a relative root, which is made absolute so that a hook that changes directory still reaches it.
+Before the spawn, `handle_tools_call` creates the call root with `mktemp -d` under `TMPDIR`, named `mcp-call.*`. `mktemp -d` creates it exclusively and with mode 700. No other user can place anything at a name inside it, and every file of the call is written there with a plain `>`. A relative `TMPDIR` produces a relative root, which is made absolute so that a hook that changes directory still reaches it.
 
 | Path in the root | Holds | Written by |
 |---|---|---|
@@ -65,15 +73,29 @@ Before the spawn, `handle_tools_call` creates the call root with `mktemp -d` und
 | `hook-returned` | Nothing; present once the hook has returned, whatever its status | `_mcp_run_tool` |
 | `hook-refused` | Nothing; present once the hook has returned non-zero | `_mcp_run_tool` |
 
-A root that cannot be created, or a `tmp` that cannot, fails the call: the error is logged, whatever was created is removed, an `isError` result answers, and nothing is spawned. Each status is checked, so a failed `mktemp -d` never leaves a path relative to the working directory.
+A root that cannot be created, or a `tmp` that cannot, fails the call. The error is logged, whatever was created is removed, an `isError` result answers, and nothing is spawned. Each status is checked, so a failed `mktemp -d` never leaves a path relative to the working directory.
 
-Inside the wrapper, `_reset_tool_dispatch_state` runs first. The wrapper then exports `MCP_CALL_TMPDIR` and calls `_mcp_run_tool`. When `declare -F` finds `mcp_before_tool_call`, that function saves the shell options from `set +o` and `shopt -p`, with `monitor` recorded as off by `set +o`, and the `ERR` trap then in force. It creates `hook-running` and installs its own `ERR` trap, which turns errexit off when it fires in the `_mcp_run_tool` frame. It then runs the hook in a brace group redirected to `hook-output`. A brace group does not fork, so the hook's assignments, functions, working directory and `EXIT` trap stay in the wrapper's shell for the tool.
+Inside the wrapper, `_reset_tool_dispatch_state` runs first. The wrapper then exports `MCP_CALL_TMPDIR` and calls `_mcp_run_tool`.
 
-The hook is called as a plain statement, not as an `if` condition, because Bash ignores errexit in every function called from a condition. An errexit the hook turns on therefore stops it, and the wrapper ends before `hook-returned` is written. A hook that returns non-zero with errexit on would end the wrapper the same way at the call site; the SDK's `ERR` trap fires there first and turns errexit off, so the status reaches the refusal branch, unless the hook replaced that trap with an `ERR` trap of its own (`docs/server-contract.md` §Running a step before every tool). The `FUNCNAME` check confines that to the call site: with errtrace on in the server script, the trap is inherited by the hook, and turning errexit off there would undo the hook's own errexit.
+When `declare -F` finds `mcp_before_tool_call`, that function saves the shell options from `set +o` and `shopt -p`. It records `monitor` as off by `set +o`. It also saves the `ERR` trap then in force.
 
-Once the hook returns, the saved options are restored in three passes: the `shopt` snapshot, then the `set` snapshot, then the `shopt` snapshot again without its `extdebug` line. The first pass's `extdebug` line turns errtrace and functrace off (`shopt -u extdebug`) or on (`shopt -s extdebug`), and the `set` snapshot puts them back. The `set` snapshot's `set -o posix` or `set +o posix` line also rewrites shopt options such as `expand_aliases`, and the last pass puts those back without touching errtrace or functrace. If the `ERR` trap is still the SDK's, the trap saved before the hook is put back, or the trap is cleared when there was none. An `ERR` trap the hook installed stays in the wrapper's shell, and with errtrace on the tool inherits it. `hook-returned` is then written, whatever the status. None of the steps that follow the hook reaches for an external command — the restore runs `builtin set`, `builtin shopt`, `builtin trap` and `builtin :`, which the third pass runs in place of the `extdebug` line, and every marker is a bare redirection — so a hook that rewrites `PATH` cannot strand a marker. The tool therefore runs with errexit off even after a hook that turned it on.
+The function creates `hook-running` and installs its own `ERR` trap. That trap turns errexit off when it fires in the `_mcp_run_tool` frame. It then runs the hook in a brace group redirected to `hook-output`. A brace group does not fork, so the hook's assignments, functions, working directory and `EXIT` trap stay in the wrapper's shell for the tool.
 
-A non-zero hook status creates `hook-refused`, prints the capture to stdout, which is the call's output file, and becomes the wrapper's exit status. A zero status leaves the capture unread and runs the tool; the capture file stays in the root either way, and goes when the root does. No hook means no marker at all.
+The hook is called as a plain statement, not as an `if` condition, because Bash ignores errexit in every function called from a condition. An errexit the hook turns on therefore stops it, and the wrapper ends before `hook-returned` is written.
+
+A hook that returns non-zero with errexit on would end the wrapper the same way at the call site. The SDK's `ERR` trap fires there first and turns errexit off, so the status reaches the refusal branch. That holds unless the hook replaced the trap with an `ERR` trap of its own (`docs/server-contract.md` §Running a step before every tool).
+
+The `FUNCNAME` check confines that to the call site. With errtrace on in the server script, the trap is inherited by the hook. Turning errexit off there would undo the hook's own errexit.
+
+Once the hook returns, the saved options are restored in sequence. The order is the `shopt` snapshot, then the `set` snapshot, then the `shopt` snapshot again without its `extdebug` line. The first pass's `extdebug` line turns errtrace and functrace off (`shopt -u extdebug`) or on (`shopt -s extdebug`). The `set` snapshot puts them back.
+
+The `set` snapshot's `set -o posix` or `set +o posix` line also rewrites shopt options such as `expand_aliases`. The last pass puts those back without touching errtrace or functrace. If the `ERR` trap is still the SDK's, the trap saved before the hook is put back, else cleared when there was none. An `ERR` trap the hook installed stays in the wrapper's shell, and with errtrace on the tool inherits it.
+
+`hook-returned` is then written, whatever the status. None of the steps that follow the hook reaches for an external command. The restore runs `builtin set`, `builtin shopt`, `builtin trap` and `builtin :`. The final pass runs `builtin :` in place of the `extdebug` line, and every marker is a bare redirection.
+
+A hook that rewrites `PATH` cannot strand a marker. The tool therefore runs with errexit off even after a hook that turned it on.
+
+A non-zero hook status creates `hook-refused` and prints the capture to stdout, which is the call's output file. That status also becomes the wrapper's exit status. A zero status leaves the capture unread and runs the tool; the capture stays in the root either way and goes with the root. No hook means no marker at all.
 
 `handle_tools_call` reads the markers when it collects a call that was not cancelled.
 
@@ -85,7 +107,7 @@ A non-zero hook status creates `hook-refused`, prints the capture to stdout, whi
 | otherwise | non-zero | `isError` with the tool's stdout followed by its stderr, a newline between them when both are non-empty | `Tool <name> failed with exit code N` |
 | otherwise | 0 | the tool's stdout | `WARN` naming the tool when its stderr is non-empty (`Tool <name> wrote to stderr: <stderr text>`), else none |
 
-A `hook-running` with no `hook-returned` means the hook never returned: it called `exit`, its own errexit or nounset stopped it, or a signal killed the wrapper. Whatever status the hook exited with is discarded.
+A `hook-running` with no `hook-returned` means the hook never returned. It called `exit`, its own errexit or nounset stopped it, or a signal killed the wrapper. Whatever status the hook exited with is discarded.
 
 The process group is the containment boundary.
 
@@ -99,11 +121,21 @@ The process group is the containment boundary.
 
 `_kill_tool_group` runs after the wrapper is reaped and clears whatever is left. It signals only a group that still holds a live member, because an emptied group id can already belong to something else.
 
-Once a call is dispatched, its root is removed at three sites, each after the group has exited or been killed. `handle_tools_call` removes it once the wait has returned, for a call that was not cancelled. `_teardown_tool_call` removes it after its `_kill_tool_group`, which covers the cancelled call. `_server_teardown` removes the directory of the in-flight record's output path (§Shutdown). On a call dispatched under `run_mcp_server`, a signal that lands before a wrapper exists removes the root in the dispatch shell's `_mcp_dispatch_signal` handler, which never removes a root once a wrapper has started (§The in-flight record). A call whose root or `tmp` cannot be created is never dispatched, and that path removes only the root it created. A server killed with `SIGKILL` reaches none of these sites.
+Once a call is dispatched, its root is removed at these sites, each after the group has exited or been killed. `handle_tools_call` removes it once the wait has returned, for a call that was not cancelled. `_teardown_tool_call` removes it after its `_kill_tool_group`, which covers the cancelled call. `_server_teardown` removes the directory of the in-flight record's output path (§Shutdown).
 
-Every site removes the root through `_mcp_remove_call_root`, which returns at once for a path that is already gone. Before it touches anything it refuses a path that is not absolute or whose basename is not `mcp-call.*`, logging the refusal at `WARN`, and `_server_teardown` requires the output path it derives the root from to end in `output`. It runs `rm -rf` first. When the root survives, `find` without `-L` restores read, write and search permission on each directory that lacks one, with a per-directory `-exec … \;` so each directory is fixed before `find` reads it, and `rm -rf` runs again. `-type d` matches no symlink, so the target of a symlink in the root keeps its mode. A root that still survives is logged at `WARN` with the captured errors, and the function returns 0. A removal failure does not change the call's outcome: a call that gets a response still gets it, and a cancelled call still gets none. Under `set -o posix` a failing command in the dispatch would otherwise end the server.
+On a call dispatched under `run_mcp_server`, a signal that lands before a wrapper exists removes the root. That removal happens in the dispatch shell's `_mcp_dispatch_signal` handler. The handler never removes a root once a wrapper has started (§The in-flight record).
 
-`_reset_tool_dispatch_state` runs inside the wrapper, ahead of the hook and the tool. It turns `monitor` off, because the wrapper inherits the flag from the `set -m` in `handle_tools_call` and the restore after the hook would otherwise turn job control on, which puts each external command the tool runs in a process group of its own. It also clears `_MCP_IN_SERVER_LOOP` and unsets the three file variables. A tool is free to call `process_request` or `handle_tools_call` for a nested dispatch of its own.
+A call whose root or `tmp` cannot be created is never dispatched, and that path removes only the root it created. A server killed with `SIGKILL` reaches none of these sites.
+
+Every site removes the root through `_mcp_remove_call_root`, which returns at once for a path that is already gone. Before it touches anything it refuses a path that is not absolute or whose basename is not `mcp-call.*`. It logs that refusal at `WARN`. `_server_teardown` also requires the output path it derives the root from to end in `output`.
+
+It runs `rm -rf` first. When the root survives, `find` without `-L` restores read, write and search permission on each directory that lacks one. The `-exec … \;` runs per directory, so each directory is fixed before `find` reads it. `rm -rf` then runs again.
+
+`-type d` matches no symlink, so the target of a symlink in the root keeps its mode. A root that still survives is logged at `WARN` with the captured errors, and the function returns 0. A removal failure does not change the call's outcome: a call that gets a response still gets it, and a cancelled call still gets none. Under `set -o posix` a failing command in the dispatch would otherwise end the server.
+
+`_reset_tool_dispatch_state` runs inside the wrapper, ahead of the hook and the tool. It turns `monitor` off. The wrapper inherits the flag from the `set -m` in `handle_tools_call`. The restore after the hook would otherwise turn job control on.
+
+That puts each external command the tool runs in a process group of its own. It also clears `_MCP_IN_SERVER_LOOP` and unsets the three file variables. A tool is free to call `process_request` or `handle_tools_call` for a nested dispatch of its own.
 
 Without that reset, the nested dispatch would poll the tool's `/dev/null` stdin. It would read the instant EOF as a client closing the stream and set the shutdown flag. That stops the server as soon as the outer call returns. Only the wrapper subshell's copies change, so the outer call keeps its own state and its own in-flight record.
 
@@ -115,7 +147,7 @@ Every dispatch subshell closes its inherited copy before a wrapper starts, so th
 
 Nothing is ever expected to arrive on that read. A byte would end the wait early and kill the group while the server is still alive. The only writer in this design never writes.
 
-The wrapper opens its own reader before it starts the tool. A read-only open of a FIFO blocks until a writer exists, so a wrapper that reaches the lifeline after the server is already gone blocks there instead of starting its tool. No tool runs orphaned.
+The wrapper opens its own reader before it starts the tool. A read-only open of a FIFO blocks until a writer exists. A wrapper that reaches the lifeline after the server is already gone therefore blocks there instead of starting its tool. No tool runs orphaned.
 
 The sentinel takes its group id from a `ps` listing rather than from `$$`. Every subshell inherits the main shell's `$$`, and the sentinel shares the group of the wrapper that started it. Neither `$$` nor its own pid names the group it has to kill. It scans a full `ps -A -o` listing for its own `BASHPID`, because BusyBox `ps` has no `-p` selection.
 
@@ -123,8 +155,17 @@ The sentinel ignores `TERM`, `INT` and `HUP`. A cancellation TERMs the tool's wh
 
 ## The in-flight record
 
-The main shell cannot see into the command substitution a dispatch runs in. A signal trap therefore finds a running call through a file rather than a variable. `handle_tools_call` writes one line of three space-separated fields, `<pgid> <tool_name> <output_file>`. The output file's path exists nowhere else once the dispatch is gone.
-Between the call root being created and the record being written, a signal to the dispatch shell would end it with the root left behind. When `_MCP_INFLIGHT_FILE` is non-empty, which covers a call a deferred replay dispatches as well as one the read loop dispatches, `handle_tools_call` installs the private `_mcp_dispatch_signal` handler for `INT`, `TERM`, `HUP` and `PIPE` before creating the root. The handler disables errexit and ignores further signals so cleanup completes. It distinguishes whether a wrapper has started by checking the local `pid` and comparing `$!` with a snapshot taken before the spawn, which covers the gap between the `&` and `pid=$!`. The comparison assumes nothing else starts a background job in the dispatch shell during setup. With no wrapper, it normalizes a relative root against `$PWD`, removes the root with `_mcp_remove_call_root`, and exits 0. With a wrapper, it writes the complete record with the wrapper's pid and exits 0, leaving the root for `_server_teardown`. While the call's `mktemp -d` runs, its command substitution ignores the four signals when the handler is installed, so a signal there lets `mktemp` return the root path and the handler removes it after the assignment. After the normal record write or a root-creation or `MCP_CALL_TMPDIR` failure return, `trap - INT TERM HUP PIPE` restores the dispatch shell's inherited dispositions, so a later signal takes the ordinary path and the handler cannot see stale setup state during deferred replay. A caller driving `handle_tools_call` directly, and a nested dispatch, install no handler and record nothing at all.
+The main shell cannot see into the command substitution a dispatch runs in. A signal trap therefore finds a running call through a file rather than a variable. `handle_tools_call` writes one line of space-separated fields, `<pgid> <tool_name> <output_file>`. The output file's path exists nowhere else once the dispatch is gone.
+
+Between the call root being created and the record being written, a signal to the dispatch shell would end it with the root left behind. When `_MCP_INFLIGHT_FILE` is non-empty, `handle_tools_call` installs the private `_mcp_dispatch_signal` handler before creating the root. The handler covers `INT`, `TERM`, `HUP` and `PIPE`. That gate covers a call a deferred replay dispatches as well as one the read loop dispatches.
+
+The handler disables errexit and ignores further signals so cleanup completes. It distinguishes whether a wrapper has started by checking the local `pid`. It also compares `$!` with a snapshot taken before the spawn, which covers the gap between the `&` and `pid=$!`. The comparison assumes nothing else starts a background job in the dispatch shell during setup.
+
+With no wrapper, it normalizes a relative root against `$PWD`. It removes the root with `_mcp_remove_call_root` and exits 0. With a wrapper, it writes the complete record with the wrapper's pid and exits 0. It leaves the root for `_server_teardown`.
+
+While the call's `mktemp -d` runs, its command substitution ignores the four signals when the handler is installed. A signal there lets `mktemp` return the root path. The handler then removes it after the assignment.
+
+After the normal record write or a root-creation or `MCP_CALL_TMPDIR` failure return, `trap - INT TERM HUP PIPE` restores the dispatch shell's inherited dispositions. A later signal then takes the ordinary path. The handler therefore cannot see stale setup state during deferred replay. A caller driving `handle_tools_call` directly, and a nested dispatch, install no handler and record nothing at all.
 
 `_kill_tool_group` rewrites the record as its tombstone, and writes it before it empties the group.
 
@@ -138,7 +179,7 @@ A pgid that an emptied group once held can be handed to another process group. A
 
 `_server_teardown` reads the pgid field first. A `-` means signal nothing, run no cancel hook, poll no grace, and release only the call root the output path names. A numeric field means a call is still running.
 
-The call root is not in the record. Every reader takes it as the directory of the output path, `${output_file%/*}`, and finds the sentinel pid file and `MCP_CALL_TMPDIR` in it as `sentinel` and `tmp`. That path is the only handle a shutdown teardown has on the call.
+The call root is not in the record. Every reader takes it as the directory of the output path, `${output_file%/*}`. It finds the sentinel pid file and `MCP_CALL_TMPDIR` in it as `sentinel` and `tmp`. That path is the only handle a shutdown teardown has on the call.
 
 ## Cancellation
 
@@ -156,7 +197,13 @@ The sentinel is left out of that count. It waits on the lifeline rather than on 
 
 A `ps` that fails is unknown liveness, not an empty group. The unknown case degrades to `kill -0` on the whole group, which counts the sentinel and costs the full grace. Read as empty it would end the grace loop immediately and skip the SIGKILL, leaving a TERM-immune tool alive. The degraded path delays a kill rather than dropping one.
 
-`_run_cancel_hook` returns at once when no shell function `tool_<name>_cancel` is defined. It tests with `declare -F`, so an executable of that name on `PATH` is never run as a hook. Otherwise it runs the hook in a background group of its own, with stdin `/dev/null` and its output discarded. Its third argument is the call root, which each caller derives from the call's output path and checks, and it exports that root's `tmp` to the hook as `MCP_CALL_TMPDIR`. A caller whose output path names no call root passes an empty root, and the hook then runs with the variable unset, so it never sees an empty value. The fourth argument is that output path: with a hook defined, a non-empty path and an empty root, `_run_cancel_hook` logs the refusal with the note that the hook runs with the variable unset. `_teardown_tool_call` also logs its own refusal for such a path whether or not a hook is defined. Both callers run it before the group is signalled and before the call root is removed. A hook still alive after the grace is SIGKILLed by group, and the kill is logged. A hook that exits non-zero is logged too, and neither outcome fails the call.
+`_run_cancel_hook` returns at once when no shell function `tool_<name>_cancel` is defined. It tests with `declare -F`, so an executable of that name on `PATH` is never run as a hook. Otherwise it runs the hook in a background group of its own, with stdin `/dev/null` and its output discarded. Its third argument is the call root, which each caller derives from the call's output path and checks.
+
+The function exports that root's `tmp` to the hook as `MCP_CALL_TMPDIR`. A caller whose output path names no call root passes an empty root. The hook then runs with the variable unset, so it never sees an empty value. The fourth argument is that output path.
+
+A non-empty path with an empty root and a defined hook makes `_run_cancel_hook` log the refusal. The note says the hook runs with the variable unset. `_teardown_tool_call` also logs its own refusal for such a path whether or not a hook is defined. Both callers run it before the group is signalled and before the call root is removed.
+
+A hook still alive after the grace is SIGKILLed by group, and the kill is logged. A hook that exits non-zero is logged too, and neither outcome fails the call.
 
 No tombstone is written for the hook's group. The record names the call's group, which is still live at that point and has to stay named.
 
@@ -164,9 +211,21 @@ No tombstone is written for the hook's group. The record names the call's group,
 
 `run_mcp_server` installs `EXIT`, `INT`, `TERM`, `HUP` and `PIPE` traps. The four signal traps replace any handler already in place, and run `_mcp_teardown_on_signal` with the signal's own name. `EXIT` runs `_server_teardown`, which chains in the handler the caller had installed there rather than dropping it.
 
-That handler is captured in `run_mcp_server`, immediately before the traps are installed, and only where `BASHPID` equals `$$`. The direct call is the only shape that captures: a caller that isolates the call in a subshell keeps its handler in the parent, and chaining it from the subshell would run it in both shells. The capture takes `trap -p EXIT` from a command substitution: a bash subshell inherits the parent's trap table, so `trap -p` reports the parent's handler until the subshell itself changes a trap, and the handler does not run there. The line comes back in re-input form, `trap -- '<handler>' EXIT`, so `eval "set -- ..."` recovers the handler as its third word. A shell that had installed no handler captures nothing; under `set -o posix` an unset trap reports `trap -- - EXIT`, whose `-` is not a handler, and that too stores nothing. A bash that someday resets subshell traps the way POSIX describes would make the capture come back empty — a handler missed, never one fired twice.
+That handler is captured in `run_mcp_server`, immediately before the traps are installed, and only where `BASHPID` equals `$$`. The direct call is the only shape that captures. A caller that isolates the call in a subshell keeps its handler in the parent. Chaining it from the subshell would run it in both shells.
 
-`_server_teardown` runs the stored handler after it has released the SDK's own files, and before it re-raises a signal a trap recorded. That is the one point both routes into the function reach with the cleanup done and the shell still alive: the end of the loop, and a trap. The pass is still marked in progress there, so a signal landing inside the handler is recorded rather than starting a second pass over the teardown. The handler runs in a background process group under the same grace a cancel hook gets, because bash defers a trapped signal until a foreground subshell finishes, so a handler that blocked would stall shutdown: the teardown polls `_MCP_CANCEL_GRACE_SECONDS`, then kills the group and logs the overrun. The group keeps a handler's variable assignments out of the teardown shell, and errexit is off inside it, so the handler checks each step's status itself. Its stdout goes to stderr, which is off the JSON-RPC stream, and its stdin is `/dev/null` rather than the client's stream, so a handler that read cannot consume protocol bytes. A handler that fails is logged and nothing else: a caller's broken cleanup cannot abort the pass or change the server's exit status. The stored handler is cleared after the one run: on a clean exit the loop's own teardown is that run, and the clearing is what keeps the `EXIT` trap's later pass from repeating it.
+The capture takes `trap -p EXIT` from a command substitution. A bash subshell inherits the parent's trap table, so `trap -p` reports the parent's handler until the subshell itself changes a trap. The handler does not run there.
+
+The line comes back in re-input form, `trap -- '<handler>' EXIT`, so `eval "set -- ..."` recovers the handler as its third word. A shell that had installed no handler captures nothing. Under `set -o posix` an unset trap reports `trap -- - EXIT`, whose `-` is not a handler. That too stores nothing.
+
+A bash that someday resets subshell traps the way POSIX describes would make the capture come back empty. That would be a handler missed, never one fired twice.
+
+`_server_teardown` runs the stored handler after it has released the SDK's own files. It runs that handler before it re-raises a signal a trap recorded. That is the one point both routes into the function reach with the cleanup done and the shell still alive. The two routes are the end of the loop and a trap.
+
+The pass is still marked in progress there. A signal landing inside the handler is therefore recorded rather than starting a second pass over the teardown. The handler runs in a background process group under the same grace a cancel hook gets. Bash defers a trapped signal until a foreground subshell finishes, so a handler that blocked would stall shutdown.
+
+The teardown polls `_MCP_CANCEL_GRACE_SECONDS`, then kills the group and logs the overrun. The group keeps a handler's variable assignments out of the teardown shell. Errexit is off inside it, so the handler checks each step's status itself. Its stdout goes to stderr, which is off the JSON-RPC stream.
+
+Its stdin is `/dev/null` rather than the client's stream, so a handler that read cannot consume protocol bytes. A handler that fails is logged and nothing else: a caller's broken cleanup cannot abort the pass or change the server's exit status. The stored handler is cleared after the one run. On a clean exit the loop's own teardown is that run, and the clearing keeps the `EXIT` trap's later pass from repeating it.
 
 `_server_teardown` is idempotent, because every step is a no-op once its subject is gone. A `_MCP_TEARDOWN_RUNNING` flag keeps a second entry out while a pass is running. The flag is cleared on the way out, so a shell that runs a second server still tears that one down.
 
@@ -174,11 +233,11 @@ A pass stops the in-flight call, then releases files, then drops the lifeline. I
 
 A signal that arrives mid-pass is recorded rather than re-raised. `_mcp_teardown_on_signal` stores it in `_MCP_PENDING_SIGNAL` and returns. Re-raising there would end the shell before the pass reached its SIGKILL and its file removals. The finishing pass restores the signal's default disposition and re-raises it against `BASHPID`, so the shell still dies by the signal.
 
-That re-raise runs at the end of every pass, whether or not a signal trap drove it. A signal recorded during a teardown from the `EXIT` trap, or from the end of the read loop, is the signal the shell then dies by.
+That re-raise runs at the end of every pass, whether or not a signal trap drove it. A signal recorded during a teardown is the signal the shell then dies by. That holds for a teardown from the `EXIT` trap or from the end of the read loop.
 
 Bash runs a trap only between foreground commands, and that sets the two signal shapes apart. A signal to the server's pid alone during a dispatch takes effect when that dispatch returns. The in-flight call finishes first, and the teardown then finds the tool already reaped.
 
-A signal to the whole process group kills the dispatch subshell at once once the record is written. During call setup the dispatch shell runs `_mcp_dispatch_signal` instead, and a signal that arrives while the call's `mktemp -d` runs is held until `mktemp` returns, because that command ignores the four signals. The command substitution returns, and the trap reaps a tool group that is still alive.
+A signal to the whole process group kills the dispatch subshell at once once the record is written. During call setup the dispatch shell runs `_mcp_dispatch_signal` instead. A signal that arrives while the call's `mktemp -d` runs is held until `mktemp` returns, because that command ignores the four signals. The command substitution returns, and the trap reaps a tool group that is still alive.
 
 A server killed with `SIGKILL` runs no teardown, so its temporary files stay under `TMPDIR`. Those are the in-flight record (`mcp-inflight.*`), the lifeline directory (`mcp-lifeline.*`), a running call's root (`mcp-call.*`), the partial-line file (`mcp-partial.*`), and the shutdown flag (`mcp-shutdown.*`). The lifeline sentinel still kills the tool group; only the files are left behind.
 

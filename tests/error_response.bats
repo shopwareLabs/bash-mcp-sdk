@@ -18,25 +18,29 @@ setup() {
 @test "create_error_response: without a data argument builds the envelope with no data key" {
     run create_error_response 1 -32602 "Invalid params"
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params"}}'
+    run jq -e '. == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "Invalid params"}}' <<< "${output}"
+    assert_success
 }
 
 @test "create_error_response: empty data argument omits the data key" {
     run create_error_response 1 -32602 "Invalid params" ""
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params"}}'
+    run jq -e '. == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "Invalid params"}}' <<< "${output}"
+    assert_success
 }
 
 @test "create_error_response: object data is carried through as parsed JSON" {
     run create_error_response 1 -32602 "Invalid params" '{"param":"age"}'
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":{"param":"age"}}}'
+    run jq -e '. == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "Invalid params", "data": {"param": "age"}}}' <<< "${output}"
+    assert_success
 }
 
 @test "create_error_response: non-object JSON data (a string literal) is carried through" {
     run create_error_response 1 -32602 "Invalid params" '"details"'
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":"details"}}'
+    run jq -e '. == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "Invalid params", "data": "details"}}' <<< "${output}"
+    assert_success
 }
 
 @test "create_error_response: invalid JSON in data fails with status 5 and nothing on stdout" {

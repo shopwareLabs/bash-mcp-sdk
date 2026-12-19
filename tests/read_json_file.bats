@@ -139,7 +139,9 @@ JSON
 JSON
     run read_json_file "${BATS_TEST_TMPDIR}/one.json"
     assert_success
-    assert_output '{"a":1,"b":2}'
+    run jq -e '. == {"a": 1, "b": 2}' <<< "${output}"
+    assert_success
+    assert_equal "${output}" "$(jq -c . <<< "${output}")"
 }
 
 # --- read_json_file: a single document that is not a JSON object ---

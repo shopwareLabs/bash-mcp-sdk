@@ -773,6 +773,7 @@ BODY
 @test "process_request: an undeclared tool answers -32601 without running the hook" {
     local hook_marker="${BATS_TEST_TMPDIR}/hook.ran"
     mcp_before_tool_call() { : > "${hook_marker}"; }
+    # Sentinel: the body must never run; the -32601 answer proves it did not.
     tool_undeclared() { printf 'should not run\n'; }
 
     run --separate-stderr process_request "$(mcp_tools_call_request 1 undeclared '{}')"
@@ -786,6 +787,7 @@ BODY
 @test "process_request: arguments that fail validation answer isError without running the hook" {
     local hook_marker="${BATS_TEST_TMPDIR}/hook.ran"
     mcp_before_tool_call() { : > "${hook_marker}"; }
+    # Sentinel: the body must never run; the validation error proves it did not.
     tool_x() { printf 'should not run\n'; }
 
     run --separate-stderr process_request "$(mcp_tools_call_request 1 x '{"n": "seven"}')"
@@ -820,7 +822,8 @@ mcp_before_tool_call() {
     printf '%s\n' "$!" > "${HOOK_SLEEP_PID_FILE}"
     wait "$!"
 }
-tool_blocked() {
+    # Sentinel: the body must never run; TOOL_MARKER proves it did not.
+    tool_blocked() {
     : > "${TOOL_MARKER}"
     printf 'tool ran\n'
 }
