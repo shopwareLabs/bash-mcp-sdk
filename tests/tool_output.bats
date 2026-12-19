@@ -5,15 +5,15 @@
 #     is logged at WARN as `Tool <name> wrote to stderr: <stderr text>`;
 #   - a successful tool with empty stderr logs no WARN line;
 #   - a failing tool's result is stdout followed by stderr, with a single
-#     newline between them when both are non-empty, regardless of the order
-#     the tool wrote them;
+#     newline between them when both are non-empty; the test writes stderr
+#     before stdout so a chronological merge cannot pass it;
 #   - a failing tool that wrote only stderr or only stdout is answered with
 #     that stream alone;
 #   - a tool's EXIT trap follows the same rule on success and failure: its stdout
 #     joins the result, its stderr is logged at WARN on success, and on failure
 #     it joins the stdout in the error result;
 #   - a successful mcp_before_tool_call hook's stderr stays out of the result
-#     and is not logged as tool stderr.
+#     and is not in the log.
 # Tests named `process_request:` call it directly, where no lifeline exists; the
 # server-loop test drives a throwaway server over the FIFO client harness so the
 # lifeline spawn path runs. Direct calls run under `run --separate-stderr`:
@@ -79,7 +79,7 @@ teardown() {
     assert_failure 1
 }
 
-@test "process_request: a failing tool's result is stdout followed by stderr, whatever order it wrote them" {
+@test "process_request: a failing tool's result is stdout followed by stderr even when it wrote stderr first" {
     tool_x() {
         printf 'tool stderr\n' >&2
         printf 'tool stdout\n'
@@ -166,7 +166,7 @@ BODY
     assert_output "1"
 }
 
-@test "process_request: a successful hook's stderr stays out of the result and is not logged as tool stderr" {
+@test "process_request: a successful hook's stderr stays out of the result and the log" {
     mcp_before_tool_call() {
         printf 'hook stderr\n' >&2
         return 0
@@ -177,6 +177,8 @@ BODY
 
     assert_success
     mcp_assert_tool_result "${output}" 1 false "tool stdout"
-    run grep -qF 'wrote to stderr' "${MCP_LOG_FILE}"
+    run grep -qF 'hook stderr' "${MCP_LOG_FILE}"
+    assert_failure 1
+    run grep -qF '[WARN]' "${MCP_LOG_FILE}"
     assert_failure 1
 }

@@ -1494,7 +1494,7 @@ _mcp_remove_call_root() {
 # Args: $1 = tool function name, $2 = tool name, $3 = the call's arguments JSON,
 #       $4 = the call root, which holds the hook's capture file and markers
 # Outputs: a failed hook's captured output on stdout, which the wrapper has
-#          pointed at the call's output file; otherwise the tool's own output.
+#          pointed at the call's output file; otherwise the tool's stdout.
 # Returns: the hook's status when it is non-zero, else the tool's status
 _mcp_run_tool() {
     # `declare -F` matches a shell function only, as for the tool itself: an

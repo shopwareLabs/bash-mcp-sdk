@@ -133,7 +133,7 @@ The record is written after the spawn, and it is best effort. A teardown that la
 |---|---|---|
 | pgid | the wrapper's pid, which is the group id it leads | `-` |
 | tool name | the call's tool | unchanged |
-| output file | the file the call's output is collected in | unchanged |
+| output file | the file the call's stdout is collected in | unchanged |
 
 A pgid that an emptied group once held can be handed to another process group. A teardown reading a numeric id there would TERM and KILL a group that has nothing to do with this call. The tombstone takes that id out of the record while keeping the tool name and the output path, which a truncation would lose.
 
