@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- A server that declares a `capabilities.resources` object in `MCP_CONFIG_FILE` answers `resources/list` with `{"resources":[]}` and `resources/templates/list` with `{"resourceTemplates":[]}`. The request's `params` must be an object: any other type answers `-32602 Invalid params: expected an object`, and an object with a `cursor` member answers `-32602 Invalid params: cursor is not valid: this server issues no cursor`, because the server issues no cursor. Both methods answer `-32601 Method not found: <method>`, as before and whatever the `params`, when `capabilities.resources` is absent or is not an object, and `-32603 Cannot read server configuration: <file>` when the configuration cannot be read or its capability check fails. `resources/read`, `resources/subscribe` and the prompts methods still answer `-32601`. `initialize` echoes `capabilities` as configured and the SDK does not check its members, so a server should declare `"resources": {}`, not `subscribe` or `listChanged`, which it does not implement. The handlers are public functions, `handle_resources_list` and `handle_resources_templates_list`, each taking the request id and the params as JSON.
+
 ### Changed
 
 - A successful tool's result carries its stdout alone; non-empty stderr is logged at `WARN` as `Tool <name> wrote to stderr: <stderr text>`. A failing tool's result carries its non-empty streams, stdout before stderr, with a single newline between them when both are non-empty. Previously stderr was merged into the captured output: it joined every successful result and was interleaved with stdout in a failure result.

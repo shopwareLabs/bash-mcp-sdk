@@ -37,6 +37,8 @@ There is no install step. Copy `lib/mcpserver_core.sh` into your project and `so
 | `process_request`         | Parse and route one JSON-RPC line. Useful for testing a server.       |
 | `handle_initialize`       | The `initialize` handler `process_request` routes to. Answers `protocolVersion`, `serverInfo` and `capabilities`. |
 | `handle_tools_list`       | The `tools/list` handler `process_request` routes to. Answers the `tools` array. |
+| `handle_resources_list`   | The `resources/list` handler `process_request` routes to. Answers `{"resources":[]}` for a server that opted in; [Empty resources discovery](./docs/server-contract.md#empty-resources-discovery) gives the opt-in and every other answer. |
+| `handle_resources_templates_list` | The `resources/templates/list` handler `process_request` routes to. Answers `{"resourceTemplates":[]}`; the opt-in and every other answer are those of `handle_resources_list`. |
 | `handle_tools_call`       | The `tools/call` handler `process_request` routes to. A consumer can drive it directly to dispatch one call without the read loop. |
 | `validate_tool_arguments` | Check a call's arguments against the tool's `inputSchema`. Rejects a tool that the tools list does not declare exactly once with a non-null `inputSchema`, whose `inputSchema` uses a keyword the validator does not enforce, or whose `inputSchema` holds a keyword of the wrong type, such as `"required": false`. |
 | `create_response`         | Build a JSON-RPC result envelope.                                     |
@@ -49,7 +51,7 @@ Configured by environment variable before sourcing:
 | Variable | Default | Meaning |
 |-----------------------|---------------|---------------------------------------------------------|
 | `MCP_TOOLS_LIST_FILE` | `tools.json`  | The tools the server advertises, and their schemas.     |
-| `MCP_CONFIG_FILE`     | `config.json` | `protocolVersion`, `serverInfo`, `capabilities`.        |
+| `MCP_CONFIG_FILE`     | `config.json` | `protocolVersion`, `serverInfo`, `capabilities`. A `capabilities.resources` object also turns on the [empty resources discovery](./docs/server-contract.md#empty-resources-discovery). |
 | `MCP_LOG_FILE`        | `/dev/null`   | Where `log` writes.                                     |
 | `MCP_EXTRA_LOG_FILE`  | unset         | Second log target; `PROJECT_ROOT` resolves a relative path. |
 | `MCP_LOG_STDERR`      | `0`           | Set to `1` to also mirror each log line to stderr.       |
@@ -68,7 +70,7 @@ Set by the SDK for a call, not by the consumer:
 |---|---|---|
 | `MCP_CALL_TMPDIR` | `mcp_before_tool_call`, the tool function and what it starts, `tool_<name>_cancel` | A directory private to the call, removed when the call ends. See [Per-call files](./docs/server-contract.md#per-call-files). |
 
-Methods handled: `initialize`, `tools/list`, `tools/call` and `ping`; the notifications `notifications/initialized` and `notifications/cancelled`. A request for any other method returns `-32601`; a notification for one is logged and ignored.
+Methods handled: `initialize`, `tools/list`, `tools/call` and `ping`; `resources/list` and `resources/templates/list` for a server that opts in, with the answers for every other case in [Empty resources discovery](./docs/server-contract.md#empty-resources-discovery); the notifications `notifications/initialized` and `notifications/cancelled`. A request for any other method returns `-32601`; a notification for one is logged and ignored.
 
 How a missing configuration file, an invalid `id`, a non-string `method` and a malformed line are answered: [Configuration files and protocol handling](./docs/server-contract.md#configuration-files-and-protocol-handling).
 
@@ -172,7 +174,7 @@ find lib tests scripts .github/scripts -type f \( -name '*.sh' -o -name '*.bats'
 
 ## 🚫 Not Supported
 
-- MCP resources and prompts — tools only ([why they are not planned](./docs/server-contract.md#why-resources-and-prompts-are-not-planned))
+- MCP resources and prompts — tools only ([why they are not planned](./docs/server-contract.md#why-resources-and-prompts-are-not-planned)). The one exception is the [empty resources discovery](./docs/server-contract.md#empty-resources-discovery).
 - Transports other than stdio
 - Concurrent request handling; the server loop is strictly sequential
 - A request `id`, `method` or tool name larger than the OS command-line argument limit: the request can go unanswered and the server can exit with status 126
