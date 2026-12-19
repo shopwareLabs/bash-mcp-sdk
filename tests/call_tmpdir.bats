@@ -585,3 +585,122 @@ BODY
     run grep -qF "mkdir: simulated failure" "${MCP_LOG_FILE}"
     assert_success
 }
+
+# --- the dispatch signal handler and its traps ---
+
+@test "_mcp_dispatch_signal with a wrapper started writes the record and keeps the root" {
+    # shellcheck source=../lib/mcpserver_core.sh
+    source "${REPO_ROOT}/lib/mcpserver_core.sh"
+    local root record
+    root="$(mktemp -d "${TMPDIR}/mcp-call.XXXXXX")"
+    record="${BATS_TEST_TMPDIR}/inflight"
+    : > "${record}"
+    handler_case() {
+        local call_root="$1" output_file="$1/output" pid=4242 prior_bang="" tool_name=slow
+        _MCP_INFLIGHT_FILE="${record}"
+        _mcp_dispatch_signal
+    }
+
+    run handler_case "${root}"
+
+    assert_success
+    assert_equal "$(<"${record}")" "4242 slow ${root}/output"
+    assert [ -d "${root}" ]
+}
+
+@test "_mcp_dispatch_signal takes the pid from \$! when the signal lands between the spawn and pid=\$!" {
+    # shellcheck source=../lib/mcpserver_core.sh
+    source "${REPO_ROOT}/lib/mcpserver_core.sh"
+    local root record
+    root="$(mktemp -d "${TMPDIR}/mcp-call.XXXXXX")"
+    record="${BATS_TEST_TMPDIR}/inflight"
+    : > "${record}"
+    handler_case() {
+        local call_root="$1" output_file="$1/output" pid="" prior_bang="${!-}" tool_name=slow
+        _MCP_INFLIGHT_FILE="${record}"
+        sleep 30 >/dev/null 2>&1 &
+        printf '%s\n' "$!" > "${BATS_TEST_TMPDIR}/bg.pid"
+        _mcp_dispatch_signal
+    }
+
+    run handler_case "${root}"
+
+    assert_success
+    local bg_pid
+    bg_pid="$(<"${BATS_TEST_TMPDIR}/bg.pid")"
+    kill "${bg_pid}" 2>/dev/null || true
+    assert_equal "$(<"${record}")" "${bg_pid} slow ${root}/output"
+    assert [ -d "${root}" ]
+}
+
+@test "_mcp_dispatch_signal with no wrapper removes a relative root against the working directory" {
+    # shellcheck source=../lib/mcpserver_core.sh
+    source "${REPO_ROOT}/lib/mcpserver_core.sh"
+    local root
+    root="$(mktemp -d "${TMPDIR}/mcp-call.XXXXXX")"
+    handler_case() {
+        # The snapshot is what handle_tools_call takes: a subshell inherits the
+        # parent's $!, so a fixed empty value would read as a started wrapper.
+        local call_root output_file="" pid="" prior_bang="${!-}" tool_name=slow
+        call_root="$(basename "$1")"
+        cd "${TMPDIR}"
+        _MCP_INFLIGHT_FILE="${BATS_TEST_TMPDIR}/inflight"
+        _mcp_dispatch_signal
+    }
+
+    run handler_case "${root}"
+
+    assert_success
+    assert [ ! -e "${root}" ]
+}
+
+@test "_mcp_dispatch_signal with a failed mktemp's error text removes nothing and logs no refusal" {
+    # shellcheck source=../lib/mcpserver_core.sh
+    source "${REPO_ROOT}/lib/mcpserver_core.sh"
+    handler_case() {
+        local call_root="mktemp: failed to create directory via template" output_file="" pid="" prior_bang="${!-}" tool_name=slow
+        _MCP_INFLIGHT_FILE="${BATS_TEST_TMPDIR}/inflight"
+        _mcp_dispatch_signal
+    }
+
+    run handler_case
+
+    assert_success
+    if [[ -e "${MCP_LOG_FILE}" ]]; then
+        run grep -c "not a call root" "${MCP_LOG_FILE}"
+        assert_output "0"
+    fi
+}
+
+@test "a call whose call root cannot be created leaves no dispatch trap behind" {
+    tool_x() { printf 'tool output\n'; }
+    local record="${BATS_TEST_TMPDIR}/inflight"
+    : > "${record}"
+    probe() {
+        _MCP_INFLIGHT_FILE="${record}"
+        TMPDIR="${BATS_TEST_TMPDIR}/no-such-dir" process_request "$(mcp_tools_call_request 1 x '{}')" > /dev/null
+        trap -p INT TERM HUP PIPE
+    }
+
+    run --separate-stderr probe
+
+    assert_success
+    assert_output ""
+}
+
+@test "a call whose MCP_CALL_TMPDIR cannot be created leaves no dispatch trap behind" {
+    tool_x() { printf 'tool output\n'; }
+    local record="${BATS_TEST_TMPDIR}/inflight"
+    : > "${record}"
+    mkdir() { return 1; }
+    probe() {
+        _MCP_INFLIGHT_FILE="${record}"
+        process_request "$(mcp_tools_call_request 1 x '{}')" > /dev/null
+        trap -p INT TERM HUP PIPE
+    }
+
+    run --separate-stderr probe
+
+    assert_success
+    assert_output ""
+}
