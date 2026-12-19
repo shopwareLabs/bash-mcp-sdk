@@ -24,7 +24,7 @@ That route also selects the Bash the server runs under, not only `jq`. The outer
 
 ## Configuration files and protocol handling
 
-A missing or unparseable `MCP_CONFIG_FILE` or `MCP_TOOLS_LIST_FILE` is not read as an empty configuration; both files are effectively required. `initialize` and `tools/list` answer `-32603`, naming the file they could not read. That covers a file whose single document is not a JSON object. A `tools/call` whose tools list cannot be read is rejected with an `isError` result instead of being dispatched unvalidated.
+A missing or unparseable `MCP_CONFIG_FILE` or `MCP_TOOLS_LIST_FILE` is not read as an empty configuration; both files are effectively required. `initialize`, `tools/list`, `resources/list` and `resources/templates/list` answer `-32603`, naming the file they could not read. That covers a file whose single document is not a JSON object. A `tools/call` whose tools list cannot be read is rejected with an `isError` result instead of being dispatched unvalidated.
 
 A message whose `id` is present but is not a string or an integer is neither a request nor a notification. MCP requires a request id to be a string or an integer, and a notification carries no id. Such a message is answered `-32600` rather than dropped.
 
@@ -33,6 +33,21 @@ A request must be a single JSON object on a line of its own. A line that holds m
 A request whose `method` is absent or is not a string is answered `-32600 Invalid Request: method must be a string`, echoing its `id`. A request whose `id` is also invalid gets the `id` answer above instead. A notification whose `method` is absent or not a string gets no response; the server logs it and drops it.
 
 Only an absent `params` is read as `{}`. A present `params` reaches the method's handler as sent, so a `tools/call` whose `params` is `null`, `false` or any other non-object is answered `-32602 Invalid params: expected an object`. A `tools/call` whose `name` is absent or is not a string is answered `-32602 Invalid params: name must be a string`. A string `name` that is not an identifier is answered `-32602 Invalid tool name: <name>`, with a name that ends in a newline or holds a NUL shown JSON-encoded.
+
+## Empty resources discovery
+
+A server opts in by putting a `capabilities.resources` member that is a JSON object, `{}` included, in `MCP_CONFIG_FILE`. `initialize` echoes the configured `capabilities` object, so the same declaration advertises resources to the client. Both methods then answer an empty list:
+
+| Method | Result |
+|---|---|
+| `resources/list` | `{"resources":[]}` |
+| `resources/templates/list` | `{"resourceTemplates":[]}` |
+
+Request `params`, a `cursor` included, are ignored, and the result never carries a `nextCursor`. The empty answers exist so a host that probes these methods does not receive an error it may treat as fatal to the transport.
+
+A configuration without such an object answers both methods `-32601 Method not found: <method>`, as any unknown method. That covers a missing `resources` member, a `resources` that is `null`, a boolean, a number, a string or an array, a missing or non-object `capabilities`, and a `resources` object anywhere but directly under the top-level `capabilities`. The file is read on every request. A file that cannot be read answers `-32603`, naming it, as `initialize` does.
+
+Nothing else of resources is implemented. `resources/read`, `resources/subscribe` and the prompts methods answer `-32601` whatever the configuration declares.
 
 ## Tool functions
 

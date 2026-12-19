@@ -30,7 +30,7 @@ The notification arm sits between the version gate and the id-type gate. An empt
 
 A `notifications/cancelled` that arrives here matches no call, because nothing is in flight between requests. `process_request` logs it and drops it. The cancellation that reaches a running call is read elsewhere (§Cancellation).
 
-The method gate runs after the id-type gate, so the id it echoes is always valid. `process_request` reads `params` with `has("params")`, so only an absent `params` defaults to `{}`. A string method then routes: `initialize`, `tools/list` and `tools/call` go to their handlers, `ping` answers an empty result object, and any other method answers `-32601`.
+The method gate runs after the id-type gate, so the id it echoes is always valid. `process_request` reads `params` with `has("params")`, so only an absent `params` defaults to `{}`. A string method then routes: `initialize`, `tools/list` and `tools/call` go to their handlers, and `resources/list` and `resources/templates/list` go to theirs. Both read `MCP_CONFIG_FILE` on each request; the opt-in rule is in `docs/server-contract.md` §Empty resources discovery. `ping` answers an empty result object, and any other method answers `-32601`.
 
 ## Tool containment
 

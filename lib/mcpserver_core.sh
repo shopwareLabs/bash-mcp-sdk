@@ -279,14 +279,16 @@ _configure_extra_log_file() {
 # object; prints nothing and returns 1 otherwise. README.md §API. Its callers
 # pipe this output to jq and index it — `.tools` in handle_tools_list and
 # _mcp_tool_schema, `.protocolVersion`, `.serverInfo` and `.capabilities` in
-# handle_initialize — so only an object is usable: an index of any other type
-# either errors or yields `null` in place of the caller's key, and a `null` or
-# `false` document is that accident rather than a configuration. Never a
-# fallback: each caller answers the failure instead of treating the
-# configuration as empty, so a degraded result is not passed off as a correct
-# one. `jq -e` is not used to decide the parse — its exit status comes from the
-# truthiness of the output rather than from whether the input parsed, and the
-# object test this function needs is made explicitly in the program below.
+# handle_initialize, `.capabilities` in _mcp_empty_discovery (the body of
+# handle_resources_list and handle_resources_templates_list) — so only an
+# object is usable: an index of any other type either errors or yields `null`
+# in place of the caller's key, and a `null` or `false` document is that
+# accident rather than a configuration. Never a fallback: each caller answers
+# the failure instead of treating the configuration as empty, so a degraded
+# result is not passed off as a correct one. `jq -e` is not used to decide the
+# parse — its exit status comes from the truthiness of the output rather than
+# from whether the input parsed, and the object test this function needs is
+# made explicitly in the program below.
 read_json_file() {
     local file="$1"
     if [[ ! -f "$file" ]]; then
@@ -386,6 +388,67 @@ handle_tools_list() {
     result=$(printf '%s' "$tools_config" | jq -c '{"tools": (.tools // [])}')
 
     create_response "$id" "$result"
+}
+
+# Print the -32601 response for a method the server does not answer: an unknown
+# method, or a resources discovery method the configuration does not opt into.
+# Args: $1 = request id, $2 = method
+_mcp_method_not_found() {
+    local id="$1"
+    local method="$2"
+
+    log "ERROR" "Unknown method: $method"
+    create_error_response "$id" -32601 "Method not found: $method"
+}
+
+# Answer a resources discovery request with an empty list when MCP_CONFIG_FILE
+# declares a `capabilities.resources` member that is a JSON object, and as an
+# unknown method (-32601) otherwise. The file is read per request, like
+# handle_initialize, and an unreadable file answers -32603.
+# Args: $1 = request id, $2 = method, $3 = the empty result, as JSON
+_mcp_empty_discovery() {
+    local id="$1"
+    local method="$2"
+    local result="$3"
+
+    log "INFO" "Handling ${method} request"
+
+    local config
+    if ! config=$(read_json_file "$MCP_CONFIG_FILE"); then
+        create_error_response "$id" -32603 "Cannot read server configuration: ${MCP_CONFIG_FILE}"
+        return
+    fi
+
+    # A failed jq is answered, never read as "not declared": that would answer
+    # -32601 for a server whose configuration could not be checked.
+    local declared
+    if ! declared=$(printf '%s' "$config" | jq -r '(.capabilities | type) == "object" and (.capabilities.resources | type) == "object"'); then
+        log "ERROR" "Cannot read capabilities from: ${MCP_CONFIG_FILE}"
+        create_error_response "$id" -32603 "Cannot read server configuration: ${MCP_CONFIG_FILE}"
+        return
+    fi
+
+    if [[ "$declared" != "true" ]]; then
+        _mcp_method_not_found "$id" "$method"
+        return
+    fi
+
+    create_response "$id" "$result"
+}
+
+# Answer resources/list with `{"resources":[]}`; the opt-in rule and the error
+# answers are _mcp_empty_discovery's. Request params, a cursor included, are
+# ignored.
+# Args: $1 = request id
+handle_resources_list() {
+    _mcp_empty_discovery "$1" "resources/list" '{"resources":[]}'
+}
+
+# Answer resources/templates/list with `{"resourceTemplates":[]}` under the same
+# rule and the same ignored params as handle_resources_list.
+# Args: $1 = request id
+handle_resources_templates_list() {
+    _mcp_empty_discovery "$1" "resources/templates/list" '{"resourceTemplates":[]}'
 }
 
 # Look up a tool's entry in the tools list and print its inputSchema, compact.
@@ -1871,12 +1934,17 @@ process_request() {
         "tools/call")
             handle_tools_call "$id" "$params"
             ;;
+        "resources/list")
+            handle_resources_list "$id"
+            ;;
+        "resources/templates/list")
+            handle_resources_templates_list "$id"
+            ;;
         "ping")
             create_response "$id" '{}'
             ;;
         *)
-            log "ERROR" "Unknown method: $method"
-            create_error_response "$id" -32601 "Method not found: $method"
+            _mcp_method_not_found "$id" "$method"
             ;;
     esac
 }
