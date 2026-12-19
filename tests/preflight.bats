@@ -8,7 +8,8 @@
 # shell's options untouched.
 # The bash arm is driven end to end through a genuinely old Bash where the
 # machine carries one; BASH_VERSINFO is readonly, so a suite cannot fake a
-# version in-process and that case skips where no such Bash is present. The
+# version in-process. That case skips where no such Bash is present and fails
+# instead when REQUIRE_OLD_BASH=1, which the `old-bash-preflight` CI job sets. The
 # predicate behind the arm is covered from a table as well.
 bats_require_minimum_version 1.11.0
 
@@ -326,7 +327,10 @@ _assert_predicate_returns_1() {
     local old_bash
     old_bash="$(_find_bash_below_floor)" || old_bash=""
     if [[ -z "${old_bash}" ]]; then
-        skip "no Bash below 5.1 on this machine; this arm is covered end to end only where one is present"
+        if [[ "${REQUIRE_OLD_BASH:-}" == "1" ]]; then
+            fail "REQUIRE_OLD_BASH=1 but no Bash below 5.1 is at a probed path"
+        fi
+        skip "no Bash below 5.1 on this machine; set REQUIRE_OLD_BASH=1 to fail instead of skipping"
     fi
 
     local old_version
@@ -339,6 +343,12 @@ _assert_predicate_returns_1() {
     assert_stderr --partial "bash-mcp-sdk"
     assert_stderr --partial "5.1"
     assert_stderr --partial "${old_version}"
+    # A construct the old Bash cannot run still ends in the refusal, so the
+    # refusal text alone would hide it.
+    refute_stderr --partial "syntax error"
+    refute_stderr --partial "bad substitution"
+    refute_stderr --partial "invalid option"
+    refute_stderr --partial "command not found"
 }
 
 # --- guard placement relative to the file's own `set -euo pipefail` ---

@@ -157,9 +157,11 @@ Or run it in containers, which need Docker:
 
 Set `BASE_IMAGE_DEBIAN` or `BASE_IMAGE_ALPINE` to override that build's base image. Set `JQ_VERSION` to install that upstream static jq release instead of the distro package. Set `BATS_TEST_TIMEOUT` to change the per-test timeout in seconds (default 90).
 
-Debian is the glibc/GNU run. Alpine adds only Bash and jq to musl/busybox, so a suite that leans on a tool the dev machine happens to carry fails there. The `bash-<major>.<minor>` legs run the same suite on the official Bash images CI uses, 5.1 and 5.3, and fail when the image's Bash is not the named one. Debian and Alpine run their distro Bash, 5.2 at the default base images.
+Debian is the glibc/GNU run. Alpine adds only Bash and jq to musl/busybox, so a suite that leans on a tool the dev machine happens to carry fails there. The `bash-<major>.<minor>` legs run the same suite on the official Bash images the CI `test` matrix uses, 5.1 and 5.3, and fail when the image's Bash is not the named one. Debian and Alpine run their distro Bash, 5.2 at the default base images.
 
 Every leg gates, in bare and named runs alike.
+
+The pre-flight block must also parse under the Bash versions it rejects. CI runs `tests/preflight.bats` on the `bash:3.2` and `bash:5.0` images with `REQUIRE_OLD_BASH=1`, which makes the end-to-end old-Bash case fail instead of skipping. The suite cannot run under a Bash below the floor, so the job installs a current Bash at `/bin/bash` and leaves the image's old Bash at `/usr/local/bin/bash`. The `old-bash-preflight` job in `.github/workflows/ci.yml` holds the exact command.
 
 Lint with ShellCheck before pushing:
 
