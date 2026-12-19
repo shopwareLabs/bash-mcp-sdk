@@ -419,6 +419,43 @@ _mcp_tool_text_response() {
     create_response "$1" "$result"
 }
 
+# Print the -32603 response for a server configuration that could not be read.
+# Globals:
+#   MCP_CONFIG_FILE: server configuration path, expanded at call time
+# Arguments:
+#   $1: request id, as JSON
+# Outputs:
+#   The error response line on stdout
+# Returns:
+#   The status of create_error_response
+_mcp_cannot_read_configuration_response() {
+    create_error_response "$1" -32603 "Cannot read server configuration: ${MCP_CONFIG_FILE}"
+}
+
+# Print the -32602 response for params that is not a JSON object.
+# Arguments:
+#   $1: request id, as JSON
+# Outputs:
+#   The error response line on stdout
+# Returns:
+#   The status of create_error_response
+_mcp_invalid_params_object_response() {
+    create_error_response "$1" -32602 "Invalid params: expected an object"
+}
+
+# Print the -32601 response for a method no handler answers, without logging;
+# the caller logs its own refusal.
+# Arguments:
+#   $1: request id, as JSON
+#   $2: method
+# Outputs:
+#   The -32601 response line on stdout
+# Returns:
+#   The status of create_error_response
+_mcp_method_not_found_response() {
+    create_error_response "$1" -32601 "Method not found: $2"
+}
+
 # Answer initialize with protocolVersion, serverInfo and capabilities from
 # MCP_CONFIG_FILE.
 # Globals:
@@ -436,7 +473,7 @@ handle_initialize() {
 
     local config
     if ! config=$(read_json_file "$MCP_CONFIG_FILE"); then
-        create_error_response "$id" -32603 "Cannot read server configuration: ${MCP_CONFIG_FILE}"
+        _mcp_cannot_read_configuration_response "$id"
         return
     fi
 
@@ -496,7 +533,7 @@ _mcp_method_not_found() {
     local method="$2"
 
     log "ERROR" "Unknown method: $method"
-    create_error_response "$id" -32601 "Method not found: $method"
+    _mcp_method_not_found_response "$id" "$method"
 }
 
 # Answer a resources discovery request with an empty list when MCP_CONFIG_FILE
@@ -523,7 +560,7 @@ _mcp_empty_discovery() {
 
     local config
     if ! config=$(read_json_file "$MCP_CONFIG_FILE"); then
-        create_error_response "$id" -32603 "Cannot read server configuration: ${MCP_CONFIG_FILE}"
+        _mcp_cannot_read_configuration_response "$id"
         return
     fi
 
@@ -535,13 +572,13 @@ _mcp_empty_discovery() {
     declared=$(printf '%s' "$config" | jq -r '(.capabilities | type) == "object" and (.capabilities.resources | type) == "object"' 2>/dev/null) || jq_rc=$?
     if [[ $jq_rc -ne 0 || ( "$declared" != "true" && "$declared" != "false" ) ]]; then
         log "ERROR" "Cannot read capabilities from: ${MCP_CONFIG_FILE} (jq status ${jq_rc}, output: ${declared})"
-        create_error_response "$id" -32603 "Cannot read server configuration: ${MCP_CONFIG_FILE}"
+        _mcp_cannot_read_configuration_response "$id"
         return
     fi
 
     if [[ "$declared" == "false" ]]; then
         log "WARN" "${method} refused: capabilities.resources is not declared in ${MCP_CONFIG_FILE}"
-        create_error_response "$id" -32601 "Method not found: $method"
+        _mcp_method_not_found_response "$id" "$method"
         return
     fi
 
@@ -559,7 +596,7 @@ _mcp_empty_discovery() {
             ;;
         *)
             log "ERROR" "${method} params is not a JSON object"
-            create_error_response "$id" -32602 "Invalid params: expected an object"
+            _mcp_invalid_params_object_response "$id"
             return
             ;;
     esac
@@ -1055,6 +1092,21 @@ _mcp_dispatch_signal() {
     exit 0
 }
 
+# Restore the inherited signal dispositions once the dispatch no longer needs
+# the handler that captured handle_tools_call's locals.
+# Globals:
+#   dispatch_signal_trapped: handle_tools_call's local flag, read and reset by
+#     dynamic scope; a value other than `1` leaves the traps untouched
+# Returns:
+#   0
+_mcp_restore_dispatch_signals() {
+    if [[ "${dispatch_signal_trapped:-0}" == "1" ]]; then
+        trap - INT TERM HUP PIPE
+        dispatch_signal_trapped=0
+    fi
+    return 0
+}
+
 # Handle tools/call: validate params, name and arguments, look up the tool, run
 # it in a background wrapper, and answer from the collected output and markers.
 # Cancellation and deferred replay run through _await_tool_call under
@@ -1095,7 +1147,7 @@ handle_tools_call() {
     # so the gate fails closed.
     if [[ "$(printf '%s\n' "$params" | jq -r 'type')" != "object" ]]; then
         log "ERROR" "tools/call params is not a JSON object"
-        create_error_response "$id" -32602 "Invalid params: expected an object"
+        _mcp_invalid_params_object_response "$id"
         return
     fi
 
@@ -1200,10 +1252,7 @@ handle_tools_call() {
     if [[ $root_rc -ne 0 ]]; then
         # No root exists to protect; restore the dispatch shell's signals
         # before returning so the handler cannot outlive these locals.
-        if [[ "$dispatch_signal_trapped" == "1" ]]; then
-            trap - INT TERM HUP PIPE
-            dispatch_signal_trapped=0
-        fi
+        _mcp_restore_dispatch_signals
         log "ERROR" "Tool $tool_name not run: cannot create its call directory in ${TMPDIR:-/tmp}: ${call_root}"
         _mcp_tool_text_response "$id" true "$setup_failure"
         return
@@ -1223,10 +1272,7 @@ handle_tools_call() {
     if [[ $mkdir_rc -ne 0 ]]; then
         log "ERROR" "Tool $tool_name not run: cannot create MCP_CALL_TMPDIR ${call_tmpdir}: ${mkdir_error}"
         _mcp_remove_call_root "$call_root"
-        if [[ "$dispatch_signal_trapped" == "1" ]]; then
-            trap - INT TERM HUP PIPE
-            dispatch_signal_trapped=0
-        fi
+        _mcp_restore_dispatch_signals
         _mcp_tool_text_response "$id" true "$setup_failure"
         return
     fi
@@ -1278,10 +1324,7 @@ handle_tools_call() {
     # teardown acts on the record. Restoring the inherited dispositions here also
     # keeps the handler from firing against the removed root during deferred
     # replay. Direct and nested calls never installed the traps.
-    if [[ "$dispatch_signal_trapped" == "1" ]]; then
-        trap - INT TERM HUP PIPE
-        dispatch_signal_trapped=0
-    fi
+    _mcp_restore_dispatch_signals
 
     # The poll below reads the client's stdin, and only run_mcp_server's read
     # loop owns that stream. A caller that invokes this function directly owns

@@ -704,3 +704,34 @@ BODY
     assert_success
     assert_output ""
 }
+
+@test "_mcp_restore_dispatch_signals with the flag set restores the signal dispositions" {
+    # shellcheck source=../lib/mcpserver_core.sh
+    source "${REPO_ROOT}/lib/mcpserver_core.sh"
+    restore_case() {
+        local dispatch_signal_trapped=1
+        trap ':' INT TERM HUP PIPE
+        _mcp_restore_dispatch_signals || return 1
+        trap -p INT TERM HUP PIPE
+    }
+
+    run restore_case
+
+    assert_success
+    assert_output ""
+}
+
+@test "_mcp_restore_dispatch_signals with the flag set resets dispatch_signal_trapped" {
+    # shellcheck source=../lib/mcpserver_core.sh
+    source "${REPO_ROOT}/lib/mcpserver_core.sh"
+    restore_case() {
+        local dispatch_signal_trapped=1
+        _mcp_restore_dispatch_signals || return 1
+        printf '%s\n' "${dispatch_signal_trapped}"
+    }
+
+    run restore_case
+
+    assert_success
+    assert_output "0"
+}
