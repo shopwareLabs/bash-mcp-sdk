@@ -20,7 +20,7 @@ An operator who cannot edit the script sets it in the host manifest's launch com
 "args": ["-c", "export PATH=/opt/homebrew/bin:$PATH; exec /path/to/server.sh"]
 ```
 
-That route also selects the Bash the server runs under, not only `jq`. The outer shell runs only `export` and `exec`, which Bash 3.2 handles. The inner script's `#!/usr/bin/env bash` shebang then resolves through the repaired `PATH`. One manifest change therefore fixes both floors on a Mac whose only Bash is 3.2.
+That route selects the Bash the server runs under as well as `jq`. The outer shell runs only `export` and `exec`, which Bash 3.2 handles. The inner script's `#!/usr/bin/env bash` shebang then resolves through the repaired `PATH`. One manifest change therefore fixes both floors on a Mac whose only Bash is 3.2.
 
 ## Configuration files and protocol handling
 
@@ -38,7 +38,7 @@ A string `name` that is not an identifier is answered `-32602 Invalid tool name:
 
 ## Empty resources discovery
 
-A server opts in by putting a `capabilities.resources` member that is a JSON object, `{}` included, in `MCP_CONFIG_FILE`. `initialize` echoes the configured `capabilities` object, so the same declaration advertises resources to the client. Both methods then answer an empty list:
+A server opts in by putting a `capabilities.resources` member that is a JSON object, `{}` included, in `MCP_CONFIG_FILE`. `initialize` echoes the configured `capabilities` object, so the same declaration advertises resources to the client. The methods then answer an empty list:
 
 | Method | Result |
 |---|---|
@@ -47,9 +47,9 @@ A server opts in by putting a `capabilities.resources` member that is a JSON obj
 
 The SDK echoes `capabilities` as configured and does not check its members. It implements only the empty discovery above. A server should declare `"resources": {}` and not `subscribe` or `listChanged`.
 
-Setting either to `true` advertises a feature the SDK does not implement, and `resources/subscribe` still answers `-32601`. A `resources` object with members still opts in.
+Setting either to `true` advertises a feature the SDK does not implement. A `resources` object with members still opts in.
 
-`params` must be a JSON object, and an absent `params` is read as `{}`. Any other type answers `-32602 Invalid params: expected an object`, the text a `tools/call` answers. An object with a `cursor` member, `null` included, answers `-32602 Invalid params: cursor is not valid: this server issues no cursor`. The server never issues a cursor, so every cursor a client supplies is invalid.
+`params` follows [Configuration files and protocol handling](#configuration-files-and-protocol-handling) for the absent-`params` default and the non-object `-32602`. An object with a `cursor` member, `null` included, answers `-32602 Invalid params: cursor is not valid: this server issues no cursor`. The server never issues a cursor, so every cursor a client supplies is invalid.
 
 The result never carries a `nextCursor`. The empty answers exist so a host that probes these methods does not receive an error it may treat as fatal to the transport.
 
@@ -75,7 +75,7 @@ The hook is resolved by name, and only a shell function counts. A hook is not a 
 
 Every `inputSchema` in `tools.json` is enforced before the tool function runs. The keywords are `required`, `properties`, `additionalProperties`, `type`, `pattern`, `minimum` / `maximum` / `exclusiveMinimum` / `exclusiveMaximum`, `items`, `enum`, and `oneOf`.
 
-Each of these keywords must hold a value of its own type. `type` is a string or a non-empty array of strings. The four bounds are numbers. `pattern` is a string that compiles as a regular expression.
+Each of these keywords must hold a value of its own type. `type` is a string or a non-empty array of strings. The bounds are numbers. `pattern` is a string that compiles as a regular expression.
 
 `required` is an array of strings. `enum` is an array. `properties` is an object whose values are objects. `items` is an object.
 
@@ -99,18 +99,18 @@ Diagnostics report one class of defect, the first in this order that occurs anyw
 
 A declared tool whose entry has no `inputSchema`, or a `null` one, is not dispatched. The call returns an `isError` result instead. A name `tools.json` declares more than once also returns an `isError` result.
 
+`validate_tool_arguments` applies the same checks, prints the human-readable message to stdout, and returns 1. `handle_tools_call` turns that message into the `isError` result; an undeclared tool answers `-32601` instead.
+
 A tool that exits non-zero returns an `isError` result rather than killing the server. The result carries the non-empty streams, stdout before stderr, with a single newline between them when both are non-empty.
 
 Tool output that is not valid UTF-8 comes back with replacement characters, and can lose a byte that follows an invalid one.
 
 > [!IMPORTANT]
-> Stdout is the protocol channel. Sourcing the core keeps a private copy of the server's stdout, which `run_mcp_server` writes each response to, and points fd 1 at stderr. Output the server script writes to fd 1 after the `source` line goes to stderr. Output written before the `source` line still reaches the stream and corrupts it.
+> Stdout is the protocol channel. A server script's write to stdout after the `source` line reaches stderr, not the client; a write before the `source` line reaches the stream and corrupts it. The stdout mechanism is in `AGENTS.md` §Stdout discipline.
 >
-> A tool function's stdout becomes the tool result. When a tool succeeds, non-empty stderr is logged at `WARN` as `Tool <name> wrote to stderr: <stderr text>` and stays out of the result. For a failing tool, the result carries whichever streams are non-empty, stdout before stderr. Everything else a server wants to say goes through `log`.
->
-> `log` writes each message as one line, with a newline or carriage return written as `\n` or `\r`. A log file it cannot write leaves the server running with a note on stderr. A server that prints a response itself, such as the result of `create_response` or `create_error_response`, no longer reaches the client. That line goes to stderr.
+> A tool function's stdout becomes the tool result. When a tool succeeds, non-empty stderr is logged at `WARN` as `Tool <name> wrote to stderr: <stderr text>` and stays out of the result. Everything else a server wants to say goes through `log`; its escaping and failed-write behavior are in `README.md` §API. A server that prints a response itself, such as the result of `create_response` or `create_error_response`, reaches stderr rather than the client.
 
-Properties of tool dispatch to write against:
+Tool dispatch properties to write against:
 
 - A tool function always runs with errexit disabled, on every dispatch path. That holds under `run_mcp_server` and from a direct call to `process_request` or `handle_tools_call` alike. A failing step does not end the tool. Check each step's status yourself and return non-zero to produce the `isError` result.
 - A tool function runs with job control (`monitor`) off, so the commands it starts stay in the call's process group. Do not turn it on. Under `set -m` each job gets a process group of its own, which cancellation and the end of the call do not reach.
@@ -180,9 +180,9 @@ Each dispatched call gets a directory of its own, exported as `MCP_CALL_TMPDIR` 
 
 It sits in the call's root, a directory `mcp-call.*` under `TMPDIR` (default `/tmp`) with mode `700`. The root also holds the files the server keeps for the call: its collected output and the server's own bookkeeping. They are not part of the contract, and a tool should write only inside `MCP_CALL_TMPDIR`.
 
-The server removes the root, and `MCP_CALL_TMPDIR` with it, once the call's process group has exited or been killed. That happens when the tool returns, when it fails, when the call is cancelled, and when the server shuts down with the call in flight. A signal can tear the server down while `run_mcp_server` is setting up a call, before any wrapper exists. That signal removes the root in the call's dispatch shell.
+The server removes the root, and `MCP_CALL_TMPDIR` with it, once the call's process group has exited or been killed. That happens when the tool returns, when it fails, when the call is cancelled, and when the server shuts down with the call in flight. A signal can tear the server down while `run_mcp_server` is setting up a call, before any wrapper exists. That signal removes the root in the call's dispatch shell, so no root is left behind (`docs/architecture.md` §The in-flight record).
 
-A signal that arrives while the root's `mktemp -d` runs takes effect once it returns. It covers the `SIGKILL` a tool gets after ignoring `SIGTERM`, which no `EXIT` trap survives. A file the call keeps there therefore needs no cleanup of its own. A subdirectory the call left read-only, or with no permissions at all, is removed too.
+A signal that arrives while the root's `mktemp -d` runs takes effect once it returns, and that root is removed too (`docs/architecture.md` §The in-flight record). It covers the `SIGKILL` a tool gets after ignoring `SIGTERM`, which no `EXIT` trap survives. A file the call keeps there therefore needs no cleanup of its own. A subdirectory the call left read-only, or with no permissions at all, is removed too.
 
 A server killed with `SIGKILL` is the exception (*Cancelling and shutting down* below). A removal that fails is logged at `WARN`. It neither ends the server nor changes the call's outcome. A call that gets a response still gets it, and a cancelled call still gets none.
 
@@ -204,7 +204,7 @@ The hook gets the call's `MCP_CALL_TMPDIR` on both routes. It can therefore read
 
 The hook runs before the group is signalled, and each of the two steps gets its own two seconds. A hook that runs longer than two seconds is killed, and its exit status is logged rather than failing the call. A wedged hook followed by a group that ignores `SIGTERM` therefore holds a cancellation for about four seconds before the final `SIGKILL`.
 
-`run_mcp_server` installs `EXIT`, `INT`, `TERM`, `HUP` and `PIPE` traps. The four signal traps replace any handler a consumer set on those signals. A signal handler that expects the shell to keep running cannot be honored: the shell has to die by the signal.
+`run_mcp_server` installs `EXIT`, `INT`, `TERM`, `HUP` and `PIPE` traps. The signal traps replace any handler a consumer set on those signals. A signal handler that expects the shell to keep running cannot be honored: the shell has to die by the signal.
 
 The `EXIT` trap is the server's own. A consumer's `EXIT` handler is not lost with it. The server runs that handler as part of its teardown, after its own cleanup, on a clean exit and on a trapped signal alike.
 

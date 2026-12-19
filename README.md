@@ -15,7 +15,7 @@ One file, `lib/mcpserver_core.sh`. It sources nothing and needs `jq`, plus `ps` 
 
 - Bash 5.1+: sourcing the file under an older Bash is refused.
 - `jq` 1.7+: below that floor, jq parses every number to a double. The validator's `integer` check then cannot see a fraction the double rounded away.
-- `ps` and `mkfifo`: the tool lifecycle. `run_mcp_server` creates the lifeline with `mkfifo` as it starts, and `ps` is reached only once a tool runs. BusyBox ships both, so an Alpine consumer needs no procps (why the code reads a full `ps` listing is in `docs/architecture.md` §Cancellation).
+- `ps` and `mkfifo`: the tool lifecycle. BusyBox ships both, so an Alpine consumer needs no procps (why the code reads a full `ps` listing is in `docs/architecture.md` §Cancellation).
 - `/dev/stdin`: the SDK reads a tool result's text through it. On Linux it is a link into `/proc`.
 
 Sourcing the file checks the first two floors. A Bash below 5.1, a `jq` that is missing or cannot run, or a `jq` below 1.7 is refused on stderr. The refusal names the requirement and, where there is one, the version found. It adds remediation for the platform: its package manager's command where one can be determined, and a generic line otherwise.
@@ -40,7 +40,7 @@ There is no install step. Copy `lib/mcpserver_core.sh` into your project and `so
 | `handle_resources_list`   | The `resources/list` handler `process_request` routes to. Answers `{"resources":[]}` for a server that opted in; [Empty resources discovery](./docs/server-contract.md#empty-resources-discovery) gives the opt-in and every other answer. |
 | `handle_resources_templates_list` | The `resources/templates/list` handler `process_request` routes to. Answers `{"resourceTemplates":[]}`; the opt-in and every other answer are those of `handle_resources_list`. |
 | `handle_tools_call`       | The `tools/call` handler `process_request` routes to. A consumer can drive it directly to dispatch one call without the read loop. |
-| `validate_tool_arguments` | Check a call's arguments against the tool's `inputSchema`. Rejects a tool that the tools list does not declare exactly once with a non-null `inputSchema`, whose `inputSchema` uses a keyword the validator does not enforce, or whose `inputSchema` holds a keyword of the wrong type, such as `"required": false`. |
+| `validate_tool_arguments` | Check a call's arguments against the tool's `inputSchema`. Rejected tools, schema rules, and return behavior are in [Tool functions](./docs/server-contract.md#tool-functions). |
 | `create_response`         | Build a JSON-RPC result envelope.                                     |
 | `create_error_response`   | Build a JSON-RPC error envelope. Optional 4th arg `data` (JSON value) is included when non-empty. |
 | `log`                     | Append to `MCP_LOG_FILE`, and to `MCP_EXTRA_LOG_FILE` when set. A write that fails leaves the server running and prints `mcp: cannot write log file <path>` to stderr. Newlines and carriage returns in the message are written as `\n` and `\r`. |
@@ -51,7 +51,7 @@ Configured by environment variable before sourcing:
 | Variable | Default | Meaning |
 |-----------------------|---------------|---------------------------------------------------------|
 | `MCP_TOOLS_LIST_FILE` | `tools.json`  | The tools the server advertises, and their schemas.     |
-| `MCP_CONFIG_FILE`     | `config.json` | `protocolVersion`, `serverInfo`, `capabilities`. A `capabilities.resources` object also turns on the [empty resources discovery](./docs/server-contract.md#empty-resources-discovery). |
+| `MCP_CONFIG_FILE`     | `config.json` | `protocolVersion`, `serverInfo`, `capabilities`. A `capabilities.resources` member also turns on the [empty resources discovery](./docs/server-contract.md#empty-resources-discovery). |
 | `MCP_LOG_FILE`        | `/dev/null`   | Where `log` writes.                                     |
 | `MCP_EXTRA_LOG_FILE`  | unset         | Second log target; `PROJECT_ROOT` resolves a relative path. |
 | `MCP_LOG_STDERR`      | `0`           | Set to `1` to also mirror each log line to stderr.       |
@@ -165,9 +165,7 @@ The `bash-<major>.<minor>` legs run the same suite on the official Bash images C
 
 Every leg gates, in bare and named runs alike.
 
-The pre-flight block must also parse under the Bash versions it rejects. CI runs `tests/preflight.bats` on the `bash:3.2` and `bash:5.0` images. It sets `REQUIRE_OLD_BASH=1`, which makes the end-to-end old-Bash case fail instead of skipping.
-
-The suite cannot run under a Bash below the floor. The job therefore installs a current Bash at `/bin/bash` and leaves the image's old Bash at `/usr/local/bin/bash`. The `old-bash-preflight` job in `.github/workflows/ci.yml` holds the exact command.
+The old-Bash pre-flight job is described in [`AGENTS.md` §Pre-flight guards](./AGENTS.md#pre-flight-guards). `.github/workflows/ci.yml` holds the exact command.
 
 Lint with ShellCheck before pushing:
 
