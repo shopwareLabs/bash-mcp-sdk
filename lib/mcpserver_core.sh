@@ -798,6 +798,37 @@ _reset_tool_dispatch_state() {
     unset _MCP_SHUTDOWN_FLAG_FILE _MCP_INFLIGHT_FILE _MCP_PARTIAL_FILE
 }
 
+# Clean up a dispatch shell that a signal ends between call-root creation and the
+# in-flight record. Installed by handle_tools_call for INT TERM HUP PIPE on the
+# server loop only, ahead of root creation. No wrapper started: the root is
+# removed here. A wrapper started, including in the gap between the `&` and the
+# pid assignment: the complete in-flight record is written and the root is left
+# for `_server_teardown`. docs/architecture.md §The in-flight record.
+_mcp_dispatch_signal() {
+    # Further signals and errexit must not cut the cleanup short.
+    builtin set +e
+    trap '' INT TERM HUP PIPE
+
+    local dispatch_pid="${pid:-}"
+    if [[ -z "$dispatch_pid" && "${!-}" != "${prior_bang:-}" ]]; then
+        dispatch_pid="${!-}"
+    fi
+
+    if [[ -n "$dispatch_pid" ]]; then
+        printf '%s %s %s\n' "$dispatch_pid" "${tool_name:-}" "${output_file:-}" > "${_MCP_INFLIGHT_FILE}"
+        exit 0
+    fi
+
+    local root="${call_root:-}"
+    if [[ -n "$root" && "$root" != /* ]]; then
+        root="$PWD/$root"
+    fi
+    if [[ -n "$root" ]]; then
+        _mcp_remove_call_root "$root"
+    fi
+    exit 0
+}
+
 handle_tools_call() {
     local id="$1"
     local params="$2"
@@ -888,10 +919,35 @@ handle_tools_call() {
     # and exclusively, so no other user can place anything at a name inside it
     # and the files below are written with a plain `>`.
     # docs/architecture.md §Tool containment.
+    # The handler reads these locals or the dispatch shell's own state, so every
+    # one is declared before the traps are installed. The root and record are
+    # not visible to the server's teardown until the record is written below.
+    local call_root=""
+    local output_file=""
+    local pid=""
+    local prior_bang="${!-}"
+    local dispatch_signal_trapped=0
+    if [[ "${_MCP_IN_SERVER_LOOP:-0}" == "1" && -n "${_MCP_INFLIGHT_FILE:-}" ]]; then
+        trap '_mcp_dispatch_signal' INT TERM HUP PIPE
+        dispatch_signal_trapped=1
+    fi
+
     local setup_failure="Cannot run ${tool_name}: its call directory could not be created."
-    local call_root root_rc=0
-    call_root=$(mktemp -d "${TMPDIR:-/tmp}/mcp-call.XXXXXX" 2>&1) || root_rc=$?
+    local root_rc=0
+    if [[ "$dispatch_signal_trapped" == "1" ]]; then
+        # A signal during mktemp must let it return the root path so the handler
+        # above can remove it; the ignore reaches mktemp itself too.
+        call_root=$( trap '' INT TERM HUP PIPE; mktemp -d "${TMPDIR:-/tmp}/mcp-call.XXXXXX" 2>&1 ) || root_rc=$?
+    else
+        call_root=$(mktemp -d "${TMPDIR:-/tmp}/mcp-call.XXXXXX" 2>&1) || root_rc=$?
+    fi
     if [[ $root_rc -ne 0 ]]; then
+        # No root exists to protect; restore the dispatch shell's signals
+        # before returning so the handler cannot outlive these locals.
+        if [[ "$dispatch_signal_trapped" == "1" ]]; then
+            trap - INT TERM HUP PIPE
+            dispatch_signal_trapped=0
+        fi
         log "ERROR" "Tool $tool_name not run: cannot create its call directory in ${TMPDIR:-/tmp}: ${call_root}"
         _mcp_tool_text_response "$id" true "$setup_failure"
         return
@@ -902,7 +958,7 @@ handle_tools_call() {
     [[ $call_root == /* ]] || call_root="$PWD/$call_root"
     # The in-flight record holds the output file's path alone, so every reader
     # derives the root as its directory; the names below are that contract.
-    local output_file="$call_root/output"
+    output_file="$call_root/output"
     local stderr_file="$call_root/stderr"
     local sentinel_file="$call_root/sentinel"
     local call_tmpdir="$call_root/tmp"
@@ -911,10 +967,13 @@ handle_tools_call() {
     if [[ $mkdir_rc -ne 0 ]]; then
         log "ERROR" "Tool $tool_name not run: cannot create MCP_CALL_TMPDIR ${call_tmpdir}: ${mkdir_error}"
         _mcp_remove_call_root "$call_root"
+        if [[ "$dispatch_signal_trapped" == "1" ]]; then
+            trap - INT TERM HUP PIPE
+            dispatch_signal_trapped=0
+        fi
         _mcp_tool_text_response "$id" true "$setup_failure"
         return
     fi
-    local pid
     local monitor_was_enabled=0
     if [[ -o monitor ]]; then
         monitor_was_enabled=1
@@ -956,6 +1015,16 @@ handle_tools_call() {
     # else once this dispatch is gone. docs/architecture.md §The in-flight record.
     if [[ "${_MCP_IN_SERVER_LOOP:-0}" == "1" && -n "${_MCP_INFLIGHT_FILE:-}" ]]; then
         printf '%s %s %s\n' "$pid" "$tool_name" "$output_file" > "${_MCP_INFLIGHT_FILE}"
+    fi
+
+    # The record now names the call, so later signals take the ordinary path: a
+    # signal to the whole process group kills this dispatch shell, and the
+    # teardown acts on the record. Restoring the inherited dispositions here also
+    # keeps the handler from firing against the removed root during deferred
+    # replay. Direct and nested calls never installed the traps.
+    if [[ "$dispatch_signal_trapped" == "1" ]]; then
+        trap - INT TERM HUP PIPE
+        dispatch_signal_trapped=0
     fi
 
     # The poll below reads the client's stdin, and only run_mcp_server's read
