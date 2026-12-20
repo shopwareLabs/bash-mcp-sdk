@@ -709,6 +709,34 @@ printf "still running after signal %s\n" "$5"
     _probe_signal_disposition failing-mkdir PIPE 141
 }
 
+# The disposition probes stay green when the trap is never installed, because
+# default signals also end the child. Only the trap table at restore shows that
+# handle_tools_call installed its handler first.
+@test "a call whose call root cannot be created had the dispatch signal trap installed before restore" {
+    tool_x() { printf 'tool output\n'; }
+    local record="${BATS_TEST_TMPDIR}/inflight"
+    local trap_record="${BATS_TEST_TMPDIR}/dispatch-traps"
+    local request
+    request="$(mcp_tools_call_request 1 x '{}')"
+    : > "${record}"
+    probe() {
+        local record="$1"
+        local trap_record="$2"
+        _MCP_INFLIGHT_FILE="${record}"
+        _mcp_restore_dispatch_signals() {
+            trap -p INT TERM HUP PIPE > "${trap_record}"
+        }
+        TMPDIR="$3" process_request "$4" > /dev/null
+    }
+
+    run probe "${record}" "${trap_record}" "${BATS_TEST_TMPDIR}/no-such-dir" "${request}"
+
+    assert_success
+    run grep -c "trap -- '_mcp_dispatch_signal'" "${trap_record}"
+    assert_success
+    assert_output "4"
+}
+
 @test "_mcp_restore_dispatch_signals with the flag set restores the dispositions and resets the flag" {
     # shellcheck source=../lib/mcpserver_core.sh
     source "${REPO_ROOT}/lib/mcpserver_core.sh"
