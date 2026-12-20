@@ -641,52 +641,72 @@ BODY
 
 # Run one fresh bash child that sources the SDK, drives process_request down
 # the failure path named by <mode>, then signals itself with <signal>. The
-# child exits 128 plus the signal number when the failing path restored the
-# default disposition, and the handler's own status when a trap survived.
+# probe asserts the failure response first, so an arrange that missed the
+# failing path cannot pass as restored dispositions. The child exits 128 plus
+# the signal number when the failing path restored the default disposition, and
+# the handler's own status when a trap survived.
 _probe_signal_disposition() {
-    local mode="$1" signal="$2"
-    local request record
+    local mode="$1" signal="$2" expected="$3"
+    local request record response_file child_status
     request="$(mcp_tools_call_request 1 x '{}')"
     record="${BATS_TEST_TMPDIR}/inflight"
+    response_file="${BATS_TEST_TMPDIR}/probe-response.json"
     : > "${record}"
-    # shellcheck disable=SC2016 # the quoted script is run by the child bash, so its "$1" to "$6" stay literal here.
+    # shellcheck disable=SC2016 # the quoted script is run by the child bash, so its "$1" to "$7" stay literal here.
     run "${BASH}" -c '
 source "$1"
 tool_x() { printf "tool output\n"; }
 _MCP_INFLIGHT_FILE="$2"
 case "$3" in
     unusable-root)
-        TMPDIR="$6" process_request "$4" > /dev/null
+        TMPDIR="$6" process_request "$4" > "$7"
         ;;
     failing-mkdir)
         mkdir() { return 1; }
-        process_request "$4" > /dev/null
+        process_request "$4" > "$7"
         ;;
 esac
 # Give Bash a following command boundary to deliver the signal: Bash 5.1
 # otherwise exits 0 before processing a signal sent by the `kill` builtin.
 kill -"$5" "$$"
 printf "still running after signal %s\n" "$5"
-' _ "${REPO_ROOT}/lib/mcpserver_core.sh" "${record}" "${mode}" "${request}" "${signal}" "${BATS_TEST_TMPDIR}/no-such-dir"
+' _ "${REPO_ROOT}/lib/mcpserver_core.sh" "${record}" "${mode}" "${request}" "${signal}" "${BATS_TEST_TMPDIR}/no-such-dir" "${response_file}"
+    child_status="${status}"
+    run jq -e '.result.isError == true and .result.content[0].text == "Cannot run x: its call directory could not be created."' "${response_file}"
+    assert_success
+    assert_equal "${child_status}" "${expected}"
 }
 
-_assert_failure_path_restores_signals() {
-    local mode="$1"
-    local -a signals=(INT TERM HUP PIPE)
-    local -a expected_statuses=(130 143 129 141)
-    local i
-    for i in "${!signals[@]}"; do
-        _probe_signal_disposition "${mode}" "${signals[i]}"
-        assert_equal "${status}" "${expected_statuses[i]}" || return 1
-    done
+@test "a call whose call root cannot be created restores the default SIGINT disposition" {
+    _probe_signal_disposition unusable-root INT 130
 }
 
-@test "a call whose call root cannot be created restores the default signal dispositions" {
-    _assert_failure_path_restores_signals unusable-root
+@test "a call whose call root cannot be created restores the default SIGTERM disposition" {
+    _probe_signal_disposition unusable-root TERM 143
 }
 
-@test "a call whose MCP_CALL_TMPDIR cannot be created restores the default signal dispositions" {
-    _assert_failure_path_restores_signals failing-mkdir
+@test "a call whose call root cannot be created restores the default SIGHUP disposition" {
+    _probe_signal_disposition unusable-root HUP 129
+}
+
+@test "a call whose call root cannot be created restores the default SIGPIPE disposition" {
+    _probe_signal_disposition unusable-root PIPE 141
+}
+
+@test "a call whose MCP_CALL_TMPDIR cannot be created restores the default SIGINT disposition" {
+    _probe_signal_disposition failing-mkdir INT 130
+}
+
+@test "a call whose MCP_CALL_TMPDIR cannot be created restores the default SIGTERM disposition" {
+    _probe_signal_disposition failing-mkdir TERM 143
+}
+
+@test "a call whose MCP_CALL_TMPDIR cannot be created restores the default SIGHUP disposition" {
+    _probe_signal_disposition failing-mkdir HUP 129
+}
+
+@test "a call whose MCP_CALL_TMPDIR cannot be created restores the default SIGPIPE disposition" {
+    _probe_signal_disposition failing-mkdir PIPE 141
 }
 
 @test "_mcp_restore_dispatch_signals with the flag set restores the dispositions and resets the flag" {

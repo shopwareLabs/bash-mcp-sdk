@@ -195,10 +195,9 @@ _assert_predicate_returns_1() {
 }
 
 @test "the absent-jq refusal does not carry the distribution-package warning" {
-    # On the absent refusal installing the package is the fix, so the
-    # distro-package warning would misdirect the operator. The absent refusal
-    # is what ran, making the missing warning its omission rather than a
-    # refusal that never happened.
+    # Installing the package is the fix on the absent refusal, so a
+    # distro-package warning would misdirect the operator. The assertion above
+    # confirms this refusal ran.
     local empty="${BATS_TEST_TMPDIR}/empty-absent"
     mkdir -p "${empty}"
     _source_core_with_path "${empty}"

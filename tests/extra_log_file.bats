@@ -5,9 +5,8 @@
 # the escaping of line breaks in a logged message.
 # Sources lib/mcpserver_core.sh directly. Consumers vendor that file verbatim, so
 # this suite covers the module wherever it is vendored.
-# _configure_extra_log_file() is an internal compatibility helper with no
-# README.md API row and no in-repo production caller, so its direct tests are
-# intentional coverage of that helper's contract.
+# _configure_extra_log_file() has no SDK caller; its direct tests are
+# intentional (docs/deliberate-patterns.md).
 bats_require_minimum_version 1.11.0
 
 load "${BATS_TEST_DIRNAME}/test_helper/common_setup"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bats
 # bats file_tags=mcp-core,exit-trap-isolation
-# Pins that a direct process_request call after run_mcp_server has returned
-# leaves the caller's stdin alone: it does not read cancellation or deferred
-# replay lines from it. run_mcp_server claims stdin only while its read loop
-# runs and resets that state when the loop exits; a direct call in the same
-# shell is caller-owned only after that reset.
+# Pins that a direct process_request call after run_mcp_server has returned does
+# not replay a piped caller stdin line as a second response. run_mcp_server
+# claims stdin only while its read loop runs and resets that state when the
+# loop exits; without that reset a direct call in the same shell would poll
+# the caller's stdin and replay the line.
 # The call runs in a subshell: run_mcp_server takes over the EXIT trap and its
 # teardown runs the handler it displaced, so called in the bats test shell it
 # would run bats' own reporting trap and make bats misreport the test (a
@@ -23,7 +23,7 @@ setup() {
     printf '%s\n' '{"tools": [{"name": "slow", "inputSchema": {"type": "object"}}]}' > "${BATS_TEST_TMPDIR}/tools.json"
 }
 
-@test "a direct process_request after run_mcp_server returns does not read the caller's stdin" {
+@test "a direct process_request after run_mcp_server returns does not replay a caller's stdin line" {
     # shellcheck source=../lib/mcpserver_core.sh
     source "${CORE_SH}"
 
@@ -35,8 +35,6 @@ setup() {
     local response_file="${BATS_TEST_TMPDIR}/response.jsonl"
     local stdin_file="${BATS_TEST_TMPDIR}/stdin.jsonl"
     mcp_ping_request 99 > "${stdin_file}"
-    local stdin_before
-    stdin_before="$(<"${stdin_file}")"
     local request
     request="$(mcp_tools_call_request 1 slow '{}')"
 
@@ -50,5 +48,4 @@ setup() {
 
     run jq -es 'length == 1 and (.[0].id == 1)' "${response_file}"
     assert_success
-    assert_equal "$(<"${stdin_file}")" "${stdin_before}"
 }
