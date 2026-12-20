@@ -46,7 +46,7 @@
 # process_request runs under `run --separate-stderr` or with stderr discarded:
 # bash can report a failed job-control setpgid for the wrapper on stderr, and
 # that line is not part of the response the assertions parse.
-bats_require_minimum_version 1.11.0
+bats_require_minimum_version 1.14.0
 
 load "${BATS_TEST_DIRNAME}/test_helper/common_setup"
 load "${BATS_TEST_DIRNAME}/test_helper/mcp_client"
@@ -267,30 +267,24 @@ teardown() {
     assert_equal "$(<"${trap_log}")" "$(printf 'tool ran\nhook trap')"
 }
 
-@test "errexit, nounset and pipefail the hook turns on do not reach the tool" {
-    # Driven over the server loop: under `run`, bats calls process_request where
-    # errexit is ignored, and the wrapper inherits that, so a leaked errexit
-    # would not end the tool there.
-    local server="${BATS_TEST_TMPDIR}/server.sh"
-    # The server script turns nounset and pipefail off, so the tool sees either
-    # only if the hook's reached it; the wrapper turns errexit off itself.
-    write_server "${server}" <<'BODY'
-set +u +o pipefail
-mcp_before_tool_call() {
-    set -euo pipefail
-    return 0
-}
-tool_x() {
-    false
-    false | true
-    local pipeline_status=$?
-    printf 'pipeline=%s unset=[%s]\n' "${pipeline_status}" "${undefined_in_tool}"
-}
-BODY
-    mcp_start_server "${server}"
+@test "process_request: errexit, nounset and pipefail the hook turns on do not reach the tool" {
+    # The suite sources the SDK with nounset and pipefail on, as a server
+    # script starts; turn both off so the tool sees either only if the hook's
+    # reached it. The wrapper turns errexit off itself.
+    set +u +o pipefail
+    mcp_before_tool_call() {
+        set -euo pipefail
+        return 0
+    }
+    tool_x() {
+        false
+        false | true
+        local pipeline_status=$?
+        # shellcheck disable=SC2154 # the expansion is the point: nounset must not reach the tool, so the name stays undefined.
+        printf 'pipeline=%s unset=[%s]\n' "${pipeline_status}" "${undefined_in_tool}"
+    }
 
-    mcp_send "$(mcp_tools_call_request 1 x '{}')"
-    run mcp_wait_for_response 1 5
+    run --separate-stderr process_request "$(mcp_tools_call_request 1 x '{}')"
 
     assert_success
     # A leaked errexit ends the tool at `false`, a leaked nounset at the unset
