@@ -132,14 +132,20 @@ teardown() {
     assert_output --partial 'mcp_assert_tool_result_file: the response does not match'
 }
 
-@test "mcp_stop_server: leaves no server process running and removes its temp dir" {
+@test "mcp_stop_server: leaves no server process running" {
     local pid="${MCP_SERVER_PID}"
-    local tmpdir="${MCP_CLIENT_TMPDIR}"
 
     mcp_stop_server
 
     run kill -0 "${pid}"
     assert_failure
+}
+
+@test "mcp_stop_server: removes its temp dir" {
+    local tmpdir="${MCP_CLIENT_TMPDIR}"
+
+    mcp_stop_server
+
     [[ ! -d "${tmpdir}" ]]
 }
 

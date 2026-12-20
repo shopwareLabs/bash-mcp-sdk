@@ -83,14 +83,17 @@ _ask_without_params() {
 }
 
 # Fail naming the method and the params unless the capture holds exactly one
-# response for <id-json>, equal to <expected-line>, after <method> is sent as
-# request <id-json>.
-# Usage: _assert_answer <id-json> <method> <expected-line> [params-json]
+# response for <id-json>, parsed as JSON equal to <expected-json>, after
+# <method> is sent as request <id-json>.
+# Usage: _assert_answer <id-json> <method> <expected-json> [params-json]
 _assert_answer() {
     local params="${4:-}"
     run _ask "$1" "$2" "${params}"
-    if [[ "${status}" -ne 0 || "${output}" != "$3" ]]; then
-        fail "${2} with params ${params:-{}}: expected exactly ${3}, got status ${status}, output ${output}"
+    local ask_status="${status}"
+    local actual="${output}"
+    if [[ "${ask_status}" -ne 0 ]] || ! jq -es --argjson expected "$3" \
+        'length == 1 and .[0] == $expected' <<< "${actual}" >/dev/null; then
+        fail "${2} with params ${params:-{}}: expected exactly ${3}, got status ${ask_status}, output ${actual}"
     fi
 }
 
@@ -154,7 +157,10 @@ _assert_discovery_invalid_params() {
     run _ask 1 resources/list
 
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"result":{"resources":[]}}'
+    local actual="${output}"
+    run jq -es --argjson expected "$(_empty_result_line 1 resources/list)" \
+        'length == 1 and .[0] == $expected' <<< "${actual}"
+    assert_success
 }
 
 @test "run_mcp_server: resources/templates/list answers an empty resourceTemplates array when resources is declared" {
@@ -163,7 +169,10 @@ _assert_discovery_invalid_params() {
     run _ask 1 resources/templates/list
 
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"result":{"resourceTemplates":[]}}'
+    local actual="${output}"
+    run jq -es --argjson expected "$(_empty_result_line 1 resources/templates/list)" \
+        'length == 1 and .[0] == $expected' <<< "${actual}"
+    assert_success
 }
 
 # Pins the opt-in rule: any `capabilities.resources` object opts in. The SDK
@@ -186,11 +195,17 @@ _assert_discovery_invalid_params() {
 
     run _ask_without_params 1 resources/list
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"result":{"resources":[]}}'
+    local first="${output}"
+    run jq -es --argjson expected "$(_empty_result_line 1 resources/list)" \
+        'length == 1 and .[0] == $expected' <<< "${first}"
+    assert_success
 
     run _ask_without_params 2 resources/templates/list
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":2,"result":{"resourceTemplates":[]}}'
+    local second="${output}"
+    run jq -es --argjson expected "$(_empty_result_line 2 resources/templates/list)" \
+        'length == 1 and .[0] == $expected' <<< "${second}"
+    assert_success
 }
 
 @test "run_mcp_server: both methods echo a string request id" {
@@ -198,11 +213,17 @@ _assert_discovery_invalid_params() {
 
     run _ask '"req-7"' resources/list
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":"req-7","result":{"resources":[]}}'
+    local first="${output}"
+    run jq -es --argjson expected "$(_empty_result_line '"req-7"' resources/list)" \
+        'length == 1 and .[0] == $expected' <<< "${first}"
+    assert_success
 
     run _ask '"req-8"' resources/templates/list
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":"req-8","result":{"resourceTemplates":[]}}'
+    local second="${output}"
+    run jq -es --argjson expected "$(_empty_result_line '"req-8"' resources/templates/list)" \
+        'length == 1 and .[0] == $expected' <<< "${second}"
+    assert_success
 }
 
 # --- declared: params ---
@@ -325,16 +346,22 @@ _assert_discovery_invalid_params() {
     _assert_discovery_undeclared '{"capabilities": {"tools": {}}}' '{"cursor": "page-2"}'
 }
 
-@test "run_mcp_server: an undeclared discovery method logs a refusal, and a method no handler answers logs an unknown method" {
+@test "run_mcp_server: an undeclared discovery method logs a refusal that does not call the method unknown" {
     _start_server_with_config '{"capabilities": {"tools": {}}}'
 
     _assert_answer 1 resources/list "$(_method_not_found_line 1 resources/list)"
-    _assert_answer 2 prompts/list "$(_method_not_found_line 2 prompts/list)"
 
     run grep -cF "[WARN] resources/list refused: capabilities.resources is not declared in ${MCP_CONFIG_FILE}" "${MCP_LOG_FILE}"
     assert_output 1
     run grep -cF "Unknown method: resources/list" "${MCP_LOG_FILE}"
     assert_output 0
+}
+
+@test "run_mcp_server: a method no handler answers logs an unknown method" {
+    _start_server_with_config '{"capabilities": {"tools": {}}}'
+
+    _assert_answer 1 prompts/list "$(_method_not_found_line 1 prompts/list)"
+
     run grep -cF "[ERROR] Unknown method: prompts/list" "${MCP_LOG_FILE}"
     assert_output 1
 }
@@ -417,15 +444,20 @@ exec '${real_jq}' \"\$@\""
 
 # --- the configuration is read on every request ---
 
-@test "run_mcp_server: a configuration rewritten without resources answers -32601 on the next request, and one with resources answers empty again" {
+@test "run_mcp_server: a configuration rewritten without resources answers -32601 on the next request" {
     _start_server_with_config '{"capabilities": {"resources": {}}}'
     _assert_answer 1 resources/list "$(_empty_result_line 1 resources/list)"
 
     printf '%s\n' '{"capabilities": {"tools": {}}}' > "${MCP_CONFIG_FILE}"
     _assert_answer 2 resources/list "$(_method_not_found_line 2 resources/list)"
+}
+
+@test "run_mcp_server: a configuration rewritten with resources answers the empty result on the next request" {
+    _start_server_with_config '{"capabilities": {"tools": {}}}'
+    _assert_answer 1 resources/list "$(_method_not_found_line 1 resources/list)"
 
     printf '%s\n' '{"capabilities": {"resources": {}}}' > "${MCP_CONFIG_FILE}"
-    _assert_answer 3 resources/list "$(_empty_result_line 3 resources/list)"
+    _assert_answer 2 resources/list "$(_empty_result_line 2 resources/list)"
 }
 
 @test "run_mcp_server: a configuration rewritten unparseable answers -32603 on the next request" {

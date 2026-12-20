@@ -231,7 +231,9 @@ teardown() {
     assert_failure 1
 }
 
-@test "under set -o posix a call that leaves a read-only subdirectory is answered and the server answers the next request" {
+# Start a `set -o posix` server whose tool leaves a read-only subdirectory in
+# its call directory.
+_start_posix_readonly_server() {
     local posix_server="${BATS_TEST_TMPDIR}/posix-server.sh"
     write_server "${posix_server}" <<'BODY'
 set -o posix
@@ -243,6 +245,10 @@ tool_x() {
 }
 BODY
     mcp_start_server "${posix_server}"
+}
+
+@test "under set -o posix a call that leaves a read-only subdirectory is answered with its directory removed" {
+    _start_posix_readonly_server
 
     mcp_send "$(mcp_tools_call_request 51 x '{}')"
     run mcp_wait_for_response 51 5
@@ -253,6 +259,17 @@ BODY
     local call_dir
     call_dir="$(jq -r '.result.content[0].text' <<< "${response}")"
     assert [ ! -e "${call_dir}" ]
+}
+
+@test "under set -o posix the server answers the next request after removing a call's read-only subdirectory" {
+    _start_posix_readonly_server
+
+    mcp_send "$(mcp_tools_call_request 51 x '{}')"
+    run mcp_wait_for_response 51 5
+    assert_success
+    local response="${output}"
+    run jq -e '.result.isError == false' <<< "${response}"
+    assert_success
 
     mcp_send "$(mcp_ping_request 52)"
     run mcp_wait_for_response 52 5
@@ -526,9 +543,11 @@ BODY
 
 # --- a directory that cannot be created ---
 
-@test "under set -o posix a call whose call root cannot be created is refused cleanly" {
-    # Cleanly: an isError answer, the tool never run, no file left in the
-    # server's directory, and the server still answering.
+# Start a `set -o posix` server whose call root cannot be created: its TMPDIR
+# is replaced by a regular file after the server starts. The tool would write
+# tool.ran in the test's temp dir, and the server's working directory is
+# server-cwd there.
+_start_posix_server_whose_call_root_cannot_be_created() {
     local server_tmp="${BATS_TEST_TMPDIR}/server-tmp"
     local server_cwd="${BATS_TEST_TMPDIR}/server-cwd"
     local tool_marker="${BATS_TEST_TMPDIR}/tool.ran"
@@ -547,6 +566,13 @@ BODY
     # in it, whoever the server runs as.
     mv "${server_tmp}" "${server_tmp}.moved"
     : > "${server_tmp}"
+}
+
+@test "under set -o posix a call whose call root cannot be created is refused with no tool run and no file left" {
+    _start_posix_server_whose_call_root_cannot_be_created
+    local server_tmp="${BATS_TEST_TMPDIR}/server-tmp"
+    local server_cwd="${BATS_TEST_TMPDIR}/server-cwd"
+    local tool_marker="${BATS_TEST_TMPDIR}/tool.ran"
 
     mcp_send "$(mcp_tools_call_request 57 x '{}')"
     run mcp_wait_for_response 57 5
@@ -557,6 +583,14 @@ BODY
     run ls -A "${server_cwd}"
     assert_output ""
     run grep -qF "Tool x not run: cannot create its call directory in ${server_tmp}: " "${MCP_LOG_FILE}"
+    assert_success
+}
+
+@test "under set -o posix the server answers the next request after a call root could not be created" {
+    _start_posix_server_whose_call_root_cannot_be_created
+
+    mcp_send "$(mcp_tools_call_request 57 x '{}')"
+    run mcp_wait_for_response 57 5
     assert_success
 
     mcp_send "$(mcp_ping_request 58)"
