@@ -79,7 +79,7 @@ teardown() {
     fi
     mcp_stop_server
     unset SLOW_MARKER_FILE CHILD_PID_FILE CANCEL_HOOK_FILE HOOK_CHILD_PID_FILE SLOW_SECS \
-        GRACE_RELEASE_FILE
+        REAL_SLEEP GRACE_ARMED GRACE_PAUSED GRACE_ITERATIONS GRACE_RELEASE_FILE
 }
 
 # Start the fixture server and a `slow` tools/call with id <id> whose tool
@@ -682,16 +682,25 @@ _response_summary() {
     grace_paused="${BATS_TEST_TMPDIR}/grace.paused"
     grace_release="${BATS_TEST_TMPDIR}/grace.release"
     grace_iterations="${BATS_TEST_TMPDIR}/grace.iterations"
-    GRACE_RELEASE_FILE="${grace_release}"
+    export REAL_SLEEP="${real_sleep}" GRACE_ARMED="${grace_armed}" \
+        GRACE_PAUSED="${grace_paused}" GRACE_ITERATIONS="${grace_iterations}" \
+        GRACE_RELEASE_FILE="${grace_release}"
 
-    # The stub sits on the server's PATH, not the test shell's: it stays
-    # unarmed until the server is up, then intercepts only the grace loop's
-    # `sleep 0.1`. Every other sleep — the fixture child's `sleep 1` and the
-    # harness's startup polls before arming — reaches the real sleep.
+    # The stub is placed on PATH before the server starts and removed from the
+    # test shell's PATH right after; it stays unarmed until the server is up,
+    # then intercepts only the grace loop's `sleep 0.1`. Every other sleep — the
+    # fixture child's `sleep 1` and the harness's startup polls before arming —
+    # reaches the real sleep.
     client_path="${PATH}"
-    # shellcheck disable=SC2016 # the stub is run by /bin/sh, so its "$1" and "$@" stay literal here.
-    put_stub_on_path sleep "$(printf 'if [ "$#" -ne 1 ] || [ "$1" != 0.1 ] || [ ! -e %q ]; then\nexec %q "$@"\nfi\necho run >> %q\nif [ ! -e %q ]; then\n  echo paused > %q\n  while [ ! -e %q ]; do %q 0.05; done\nfi\n' \
-        "${grace_armed}" "${real_sleep}" "${grace_iterations}" "${grace_paused}" "${grace_paused}" "${grace_release}" "${real_sleep}")"
+    # shellcheck disable=SC2016 # the stub is run by /bin/sh, so its "$1", "$@" and "${...}" stay literal here.
+    put_stub_on_path sleep 'if [ "$#" -ne 1 ] || [ "$1" != 0.1 ] || [ ! -e "${GRACE_ARMED}" ]; then
+    exec "${REAL_SLEEP}" "$@"
+fi
+echo run >> "${GRACE_ITERATIONS}"
+if [ ! -e "${GRACE_PAUSED}" ]; then
+    echo paused > "${GRACE_PAUSED}"
+    while [ ! -e "${GRACE_RELEASE_FILE}" ]; do "${REAL_SLEEP}" 0.05; done
+fi'
     mcp_start_server "${CANCELLATION_SERVER}"
     export PATH="${client_path}"
     : > "${grace_armed}"
@@ -733,18 +742,42 @@ _response_summary() {
 }
 
 @test "cancelling a TERM-compliant tool does not wait out the grace" {
+    local real_sleep grace_armed grace_iterations client_path
+    real_sleep="$(type -P sleep)"
+    grace_armed="${BATS_TEST_TMPDIR}/grace.armed"
+    grace_iterations="${BATS_TEST_TMPDIR}/grace.iterations"
+    : > "${grace_iterations}"
+    export REAL_SLEEP="${real_sleep}" GRACE_ARMED="${grace_armed}" \
+        GRACE_ITERATIONS="${grace_iterations}"
+
+    # The stub is on the server's PATH and armed only after the tool call has
+    # started, so the harness's startup polls and the fixture's sleeps reach
+    # the real sleep. Only the grace loop's `sleep 0.1` is counted.
+    client_path="${PATH}"
+    # shellcheck disable=SC2016 # the stub is run by /bin/sh, so its "$1", "$@" and "${...}" stay literal here.
+    put_stub_on_path sleep 'if [ "$#" -ne 1 ] || [ "$1" != 0.1 ] || [ ! -e "${GRACE_ARMED}" ]; then
+    exec "${REAL_SLEEP}" "$@"
+fi
+echo run >> "${GRACE_ITERATIONS}"
+exec "${REAL_SLEEP}" "$@"'
+    _start_slow_call 641 30
+    export PATH="${client_path}"
+    : > "${grace_armed}"
+
+    mcp_send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":641}}'
+
     # The sentinel in the tool's group outlives the tool by design and ignores
     # TERM, so a grace period measured against the group's raw liveness would
     # hold the cancellation for its full two seconds and then log an escalation.
     # The teardown is pinned to the tool's own death instead: the cancellation
-    # line arrives (its wait limit is only a failure bound) and no escalation
-    # is logged.
-    _start_slow_call 641 30
-
-    mcp_send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":641}}'
-
+    # log arrives without the grace loop exhausting its 20 sleeps, and no
+    # escalation is logged. `kill -TERM` is asynchronous, so the loop may run
+    # once before the tool leaves the process table; the count is a bound, not
+    # zero.
     run mcp_wait_for_log regex 'Cancelled tools/call 641' 10
     assert_success
+    run grep -c '' "${grace_iterations}"
+    assert [ "${output}" -lt 20 ]
     run grep -qF 'Tool slow ignored SIGTERM; process group killed' "${MCP_LOG_FILE}"
     assert_failure 1
 
