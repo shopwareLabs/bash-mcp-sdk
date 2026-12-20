@@ -1,6 +1,6 @@
 # Alpine image for the multi-distro test harness (issue #8).
 # The musl/busybox portability probe: bash and jq only, everything else is busybox.
-ARG BASE_IMAGE=alpine:3.22
+ARG BASE_IMAGE=alpine:3.24
 FROM ${BASE_IMAGE}
 
 ARG JQ_VERSION=""
