@@ -1,0 +1,61 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "enabledManagers": ["github-actions", "dockerfile", "custom.regex"],
+  "timezone": "Europe/Berlin",
+  "schedule": ["every weekend"],
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "vulnerabilityAlerts": {
+    "labels": ["security"]
+  },
+  "packageRules": [
+    {
+      "description": "Bundle every non-major update into one weekend PR",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "all non-major"
+    },
+    {
+      "description": "Major updates get one PR per dependency",
+      "matchUpdateTypes": ["major"],
+      "addLabels": ["major-update"]
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "ShellCheck release pinned in .shellcheck-version",
+      "managerFilePatterns": ["/^\\.shellcheck-version$/"],
+      "matchStrings": ["(?<currentValue>v[0-9.]+)"],
+      "depNameTemplate": "koalaman/shellcheck",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "bats-core version pinned in setup-bats.sh",
+      "managerFilePatterns": ["/^\\.github/scripts/setup-bats\\.sh$/"],
+      "matchStrings": ["BATS_VERSION=\"(?<currentValue>[0-9.]+)\""],
+      "depNameTemplate": "bats-core/bats-core",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "bats-support version pinned in setup-bats.sh",
+      "managerFilePatterns": ["/^\\.github/scripts/setup-bats\\.sh$/"],
+      "matchStrings": ["BATS_SUPPORT_VERSION=\"(?<currentValue>[0-9.]+)\""],
+      "depNameTemplate": "bats-core/bats-support",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "description": "bats-assert version pinned in setup-bats.sh",
+      "managerFilePatterns": ["/^\\.github/scripts/setup-bats\\.sh$/"],
+      "matchStrings": ["BATS_ASSERT_VERSION=\"(?<currentValue>[0-9.]+)\""],
+      "depNameTemplate": "bats-core/bats-assert",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    }
+  ]
+}
