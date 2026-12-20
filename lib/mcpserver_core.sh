@@ -1306,14 +1306,14 @@ handle_tools_call() {
         # wrapper that cannot write it leaves the group's raw liveness as the
         # teardown's only measure, which is slower but not wrong.
         # docs/architecture.md §Tool containment.
-        # shellcheck disable=SC2030 # MCP_CALL_TMPDIR is exported for this call's wrapper alone; the dispatch shell must not keep it.
+        # MCP_CALL_TMPDIR is exported for this call's wrapper alone; the dispatch shell must not keep it.
         ( exec {lifeline_rd}<"${_MCP_LIFELINE_DIR}/lifeline"; _lifeline_sentinel "${lifeline_rd}" & sentinel_pid=$!; set +e; printf '%s\n' "$sentinel_pid" > "${sentinel_file}"; _reset_tool_dispatch_state; export MCP_CALL_TMPDIR="$call_tmpdir"; _mcp_run_tool "$func_name" "$tool_name" "$arguments" "$call_root" ) \
             >"$output_file" 2>"$stderr_file" </dev/null &
     else
         # No lifeline: run_mcp_server never ran in this shell, so there is
         # nothing for a sentinel to watch. The wrapper keeps the shape of the
         # loop-driven path, so both give the tool the same process group.
-        # shellcheck disable=SC2030,SC2031 # MCP_CALL_TMPDIR is exported for this call's wrapper alone; the dispatch shell must not keep it.
+        # MCP_CALL_TMPDIR is exported for this call's wrapper alone; the dispatch shell must not keep it.
         ( set +e; _reset_tool_dispatch_state; export MCP_CALL_TMPDIR="$call_tmpdir"; _mcp_run_tool "$func_name" "$tool_name" "$arguments" "$call_root" ) >"$output_file" 2>"$stderr_file" </dev/null &
     fi
     pid=$!
@@ -1702,7 +1702,7 @@ _run_cancel_hook() {
     # An empty MCP_CALL_TMPDIR would turn a hook's `rm -rf "$MCP_CALL_TMPDIR"/*`
     # into a removal under `/`, so with no directory to name it is unset, which
     # also drops a value inherited from the environment.
-    # shellcheck disable=SC2031 # The hook's MCP_CALL_TMPDIR is set in this subshell alone, independent of any wrapper's.
+    # The hook's MCP_CALL_TMPDIR is set in this subshell alone, independent of any wrapper's.
     ( _mcp_close_protocol_fds; set +e; if [[ -n "$call_tmpdir" ]]; then export MCP_CALL_TMPDIR="$call_tmpdir"; else unset MCP_CALL_TMPDIR; fi; "$hook" "$arguments" ) >/dev/null 2>&1 </dev/null &
     hook_pid=$!
     if [[ "$monitor_was_enabled" == "1" ]]; then
