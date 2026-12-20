@@ -118,9 +118,9 @@ teardown() {
     mcp_assert_tool_result "${output}" 1 true "Error executing x: only stdout"
 }
 
-@test "process_request: a tool's EXIT trap stdout joins the result and its stderr is logged at WARN" {
+@test "process_request: a tool's EXIT trap stdout joins the result" {
     tool_x() {
-        trap 'printf "trap stdout\n"; printf "trap stderr\n" >&2' EXIT
+        trap 'printf "trap stdout\n"' EXIT
         printf 'body stdout\n'
     }
 
@@ -128,6 +128,17 @@ teardown() {
 
     assert_success
     mcp_assert_tool_result "${output}" 1 false "$(printf 'body stdout\ntrap stdout')"
+}
+
+@test "process_request: a tool's EXIT trap stderr is logged at WARN" {
+    tool_x() {
+        trap 'printf "trap stderr\n" >&2' EXIT
+        printf 'body stdout\n'
+    }
+
+    run --separate-stderr process_request "$(mcp_tools_call_request 1 x '{}')"
+
+    assert_success
     run grep -cF '[WARN] Tool x wrote to stderr: trap stderr' "${MCP_LOG_FILE}"
     assert_output "1"
 }
@@ -147,7 +158,7 @@ teardown() {
     assert_failure 1
 }
 
-@test "run_mcp_server: a successful tool's result is its stdout alone, and its stderr is logged at WARN once" {
+@test "run_mcp_server: a successful tool's result is its stdout alone" {
     local server="${BATS_TEST_TMPDIR}/server.sh"
     write_server "${server}" <<'BODY'
 tool_x() {
@@ -162,6 +173,22 @@ BODY
 
     assert_success
     mcp_assert_tool_result "${output}" 1 false "tool stdout"
+}
+
+@test "run_mcp_server: a successful tool's stderr is logged at WARN once" {
+    local server="${BATS_TEST_TMPDIR}/server.sh"
+    write_server "${server}" <<'BODY'
+tool_x() {
+    printf 'tool stdout\n'
+    printf 'tool stderr\n' >&2
+}
+BODY
+    mcp_start_server "${server}"
+
+    mcp_send "$(mcp_tools_call_request 1 x '{}')"
+    run mcp_wait_for_response 1 5
+
+    assert_success
     run grep -cF '[WARN] Tool x wrote to stderr: tool stderr' "${MCP_LOG_FILE}"
     assert_output "1"
 }

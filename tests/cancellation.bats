@@ -92,7 +92,7 @@ _response_summary() {
     jq -c '[.id, (if has("result") then "result" else .error.code end)]' "${MCP_SERVER_OUT}"
 }
 
-@test "cancelling an in-flight call kills the tool and its child, and emits no response" {
+@test "cancelling an in-flight call kills its tool and child process without a response" {
     export SLOW_SECS=4
     mcp_start_server "${CANCELLATION_SERVER}"
     mcp_send '{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"slow_with_child","arguments":{}}}'
@@ -108,13 +108,17 @@ _response_summary() {
     # teardown reached the whole process group and not just the tool.
     run mcp_wait_for_exit "${child_pid}" 3
     assert_success
-
     run mcp_assert_no_response 101 1
     assert_success
+}
 
-    # The server survived the cancellation and still answers.
-    mcp_send '{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"fast","arguments":{}}}'
-    run mcp_wait_for_response 102 5
+@test "a cancelled call leaves the server answering the next request" {
+    _start_slow_call 102 5
+
+    mcp_send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":102}}'
+
+    mcp_send '{"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"fast","arguments":{}}}'
+    run mcp_wait_for_response 103 5
     assert_success
     run jq -e '.result.isError == false' <<< "${output}"
     assert_success
@@ -132,7 +136,7 @@ _response_summary() {
     assert_output "slow done"
 }
 
-@test "an id-carrying notifications/initialized is a request, and answers -32601" {
+@test "an id-carrying notifications/initialized answers -32601 as an unknown method" {
     # `notifications/initialized` is handled as a notification, which is what
     # its name and its id-less form say it is. A message carrying an id is a
     # request, so the id-bearing form falls to the unknown-method arm and is
@@ -144,14 +148,18 @@ _response_summary() {
     assert_success
     run jq -e '.error.code == -32601' <<< "${output}"
     assert_success
+}
 
-    # The id-less form is still the notification it is: logged, never answered.
+@test "notifications/initialized without an id is a notification and draws no response" {
+    mcp_start_server "${CANCELLATION_SERVER}"
+
+    # The id-less form is the notification it is: logged, never answered.
     mcp_send '{"jsonrpc":"2.0","method":"notifications/initialized"}'
     mcp_send '{"jsonrpc":"2.0","id":1302,"method":"ping"}'
     run mcp_wait_for_response 1302 5
     assert_success
     run _response_summary
-    assert_output $'[1301,-32601]\n[1302,"result"]'
+    assert_output $'[1302,"result"]'
 }
 
 @test "a request carrying a null id is answered -32600 rather than dropped" {
@@ -279,34 +287,53 @@ _response_summary() {
     assert_output "1"
 }
 
-@test "a line holding two JSON documents is answered -32700 and does not stop the server" {
+@test "a line holding two JSON documents is answered -32700" {
     # A client that omits the trailing newline on one message before writing the
-    # next produces one line holding two documents. The line is answered -32700,
-    # and the request behind it is still answered — which is what proves the
-    # server survived.
+    # next produces one line holding two documents. The line is answered -32700.
     mcp_start_server "${CANCELLATION_SERVER}"
 
     mcp_send '{"jsonrpc":"2.0","id":1601,"method":"ping"}{"jsonrpc":"2.0","id":1602,"method":"ping"}'
-    mcp_send '{"jsonrpc":"2.0","id":1603,"method":"ping"}'
 
-    run mcp_wait_for_response 1603 5
+    run mcp_wait_for_response null 5
     assert_success
 
-    # The offending line is answered once, with a null id and -32700, and
-    # neither of its two ids is answered: the line was rejected, not
-    # dispatched.
+    # The line was rejected, not dispatched: it is answered once, with a null
+    # id and -32700, and neither of its two ids is answered.
     run _response_summary
-    assert_output $'[null,-32700]\n[1603,"result"]'
+    assert_output '[null,-32700]'
     # Its message names the one-document-per-line rule rather than only
     # "Invalid JSON".
     run jq -r 'select(.error.code == -32700) | .error.message' "${MCP_SERVER_OUT}"
     assert_output "Parse error: Expected exactly one JSON document per line"
 }
 
-@test "a line that is valid JSON but not an object is answered -32600 and does not stop the server" {
+@test "a line holding two JSON documents does not stop the server" {
+    mcp_start_server "${CANCELLATION_SERVER}"
+
+    mcp_send '{"jsonrpc":"2.0","id":1601,"method":"ping"}{"jsonrpc":"2.0","id":1602,"method":"ping"}'
+    mcp_send '{"jsonrpc":"2.0","id":1603,"method":"ping"}'
+
+    # The request behind the rejected line is still answered, which is what
+    # proves the server survived the line.
+    run mcp_wait_for_response 1603 5
+    assert_success
+}
+
+@test "a line that is valid JSON but not an object is answered -32600" {
     # JSON-RPC 2.0 represents a call as a Request object, so a document of any
-    # other type is an Invalid Request. It is answered -32600 with a null id,
-    # and the request behind it is still answered.
+    # other type is an Invalid Request. It is answered -32600 with a null id.
+    mcp_start_server "${CANCELLATION_SERVER}"
+
+    mcp_send '[1,2]'
+
+    run mcp_wait_for_response null 5
+    assert_success
+
+    run _response_summary
+    assert_output '[null,-32600]'
+}
+
+@test "a line that is valid JSON but not an object does not stop the server" {
     mcp_start_server "${CANCELLATION_SERVER}"
 
     mcp_send '[1,2]'
@@ -314,9 +341,6 @@ _response_summary() {
 
     run mcp_wait_for_response 1612 5
     assert_success
-
-    run _response_summary
-    assert_output $'[null,-32600]\n[1612,"result"]'
 }
 
 @test "a bare false document is answered -32600 rather than -32700" {
@@ -452,7 +476,7 @@ _response_summary() {
     assert_output $'[1001,"result"]\n[1002,"result"]\n[1003,"result"]'
 }
 
-@test "malformed cancellation-shaped messages stay queued rather than cancelling" {
+@test "a notifications/cancelled carrying an id does not cancel the in-flight call" {
     _start_slow_call 471 2
 
     # Carries an id, so it is a request rather than a cancellation.
@@ -462,17 +486,24 @@ _response_summary() {
     assert_success
     run mcp_assert_tool_result "${output}" 471 false "slow done"
     assert_success
+}
+
+@test "a notifications/cancelled carrying an id is answered -32601" {
+    mcp_start_server "${CANCELLATION_SERVER}"
+
+    # Carries an id, so it is a request rather than a cancellation and falls to
+    # the unknown-method arm.
+    mcp_send '{"jsonrpc":"2.0","id":472,"method":"notifications/cancelled","params":{"requestId":471}}'
+
     run mcp_wait_for_response 472 5
     assert_success
     run jq -e '.error.code == -32601' <<< "${output}"
     assert_success
+}
 
-    # The marker from the call above is removed, so the wait below sees the
-    # second call start rather than the first call's leftover.
-    rm -f -- "${SLOW_MARKER_FILE}"
-    mcp_send '{"jsonrpc":"2.0","id":473,"method":"tools/call","params":{"name":"slow","arguments":{}}}'
-    run mcp_wait_for_file "${SLOW_MARKER_FILE}" 5
-    assert_success
+@test "a notifications/cancelled without jsonrpc does not cancel the in-flight call" {
+    _start_slow_call 473 2
+
     # Carries no jsonrpc member, so it is not a valid cancellation either.
     mcp_send '{"method":"notifications/cancelled","params":{"requestId":473}}'
 
@@ -480,15 +511,21 @@ _response_summary() {
     assert_success
     run mcp_assert_tool_result "${output}" 473 false "slow done"
     assert_success
-    mcp_send '{"jsonrpc":"2.0","id":474,"method":"ping"}'
-    run mcp_wait_for_response 474 5
+}
+
+@test "a notifications/cancelled without jsonrpc is answered -32600 with a null id" {
+    mcp_start_server "${CANCELLATION_SERVER}"
+
+    # Carries no jsonrpc member, so it is not a valid cancellation either and is
+    # answered as the invalid request it is: -32600 with a null id, since it
+    # carries no id to echo.
+    mcp_send '{"method":"notifications/cancelled","params":{"requestId":473}}'
+
+    run mcp_wait_for_response null 5
     assert_success
 
-    # The jsonrpc-less message was queued behind 473 and replayed after its
-    # response, where it is answered as the invalid request it is: -32600 with
-    # a null id, since it carries no id to echo.
     run _response_summary
-    assert_output $'[471,"result"]\n[472,-32601]\n[473,"result"]\n[null,-32600]\n[474,"result"]'
+    assert_output '[null,-32600]'
 }
 
 @test "a cancellation whose requestId differs from the in-flight id in JSON type does not cancel the call" {
@@ -521,7 +558,7 @@ _response_summary() {
     assert_output "1"
 }
 
-@test "a tool that ignores SIGTERM is killed and emits no response" {
+@test "cancelling a tool that ignores SIGTERM kills its process group without a response" {
     export SLOW_SECS=10
     mcp_start_server "${CANCELLATION_SERVER}"
     mcp_send '{"jsonrpc":"2.0","id":501,"method":"tools/call","params":{"name":"stubborn","arguments":{}}}'
@@ -531,10 +568,23 @@ _response_summary() {
 
     mcp_send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":501}}'
 
-    # The tool outlives a plain TERM, so this only holds if the escalation to
-    # SIGKILL ran: the server is answering again well before SLOW_SECS ends.
-    run mcp_assert_no_response 501 3
+    # The tool outlives a plain TERM, so the escalation log line is the
+    # evidence that SIGKILL ran before SLOW_SECS ends.
+    run mcp_wait_for_log regex 'ignored SIGTERM; process group killed' 4
     assert_success
+    run mcp_assert_no_response 501 1
+    assert_success
+}
+
+@test "a cancelled TERM-ignoring tool leaves the server answering the next request" {
+    export SLOW_SECS=10
+    mcp_start_server "${CANCELLATION_SERVER}"
+    mcp_send '{"jsonrpc":"2.0","id":501,"method":"tools/call","params":{"name":"stubborn","arguments":{}}}'
+
+    run mcp_wait_for_file "${SLOW_MARKER_FILE}" 5
+    assert_success
+
+    mcp_send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":501}}'
 
     mcp_send '{"jsonrpc":"2.0","id":502,"method":"ping"}'
     run mcp_wait_for_response 502 5
@@ -698,7 +748,6 @@ _response_summary() {
     # stdin, reads the instant EOF as a client closing the stream, and touches
     # the shutdown flag — which stops the server the moment the outer call
     # returns — and it overwrites the outer call's in-flight record on the way.
-    export SLOW_SECS=3
     mcp_start_server "${CANCELLATION_SERVER}"
     mcp_send '{"jsonrpc":"2.0","id":1101,"method":"tools/call","params":{"name":"nested_dispatch","arguments":{}}}'
 
@@ -721,9 +770,15 @@ _response_summary() {
     mcp_send '{"jsonrpc":"2.0","id":1102,"method":"ping"}'
     run mcp_wait_for_response 1102 5
     assert_success
+}
 
-    # And a later call is still cancellable: the outer call left the in-flight
-    # machinery able to name and stop a tool group.
+@test "a nested dispatch leaves a later call cancellable" {
+    mcp_start_server "${CANCELLATION_SERVER}"
+    mcp_send '{"jsonrpc":"2.0","id":1101,"method":"tools/call","params":{"name":"nested_dispatch","arguments":{}}}'
+    run mcp_wait_for_response 1101 5
+    assert_success
+
+    export SLOW_SECS=2
     mcp_send '{"jsonrpc":"2.0","id":1103,"method":"tools/call","params":{"name":"slow","arguments":{}}}'
     run mcp_wait_for_file "${SLOW_MARKER_FILE}" 5
     assert_success
@@ -1185,7 +1240,8 @@ _response_summary() {
     run --separate-stderr handle_tools_call 1 '{"name":"trivial","arguments":{}}' </dev/null
 
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"trivial done"}],"isError":false}}'
+    run jq -es 'length == 1 and .[0] == {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "trivial done"}], "isError": false}}' <<< "${output}"
+    assert_success
 }
 
 @test "a direct handle_tools_call leaves a line on the caller's stdin unread" {

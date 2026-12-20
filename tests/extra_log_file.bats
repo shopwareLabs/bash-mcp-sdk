@@ -149,27 +149,56 @@ BODY
     assert_success
 }
 
-@test "log: a log file that becomes unwritable mid-run does not stop the server" {
+# Write and start the logging server with a working log file.
+_start_logging_server() {
     _write_logging_server <<'BODY'
 BODY
     : > "${BATS_TEST_TMPDIR}/server.log"
     mcp_start_server "${BATS_TEST_TMPDIR}/server.sh"
+}
+
+# Replace the server's log file with a directory, which fails the append for
+# root too, where chmod 444 would not.
+_break_log_file() {
+    rm "${BATS_TEST_TMPDIR}/server.log"
+    mkdir "${BATS_TEST_TMPDIR}/server.log"
+}
+
+@test "log: a log file that becomes unwritable mid-run does not stop the server" {
+    _start_logging_server
 
     mcp_send "$(jq -nc '{jsonrpc: "2.0", id: 1, method: "initialize", params: {}}')"
     run mcp_wait_for_response 1
     assert_success
-    # A directory in the file's place fails the append for root too, where chmod 444 would not.
-    rm "${BATS_TEST_TMPDIR}/server.log"
-    mkdir "${BATS_TEST_TMPDIR}/server.log"
+    _break_log_file
 
     mcp_send "$(jq -nc '{jsonrpc: "2.0", id: 2, method: "ping"}')"
     run mcp_wait_for_response 2
+    assert_success
+}
+
+@test "log: a server whose log file became unwritable exits 0" {
+    _start_logging_server
+    _break_log_file
+
+    mcp_send "$(jq -nc '{jsonrpc: "2.0", id: 1, method: "ping"}')"
+    run mcp_wait_for_response 1
     assert_success
     mcp_close_stdin
     mcp_wait_for_exit "${MCP_SERVER_PID}" 10
     local server_status=0
     wait "${MCP_SERVER_PID}" || server_status=$?
     assert_equal "$server_status" 0
+}
+
+@test "log: a failed write after the log file became unwritable reports the path without the OS error" {
+    _start_logging_server
+    _break_log_file
+
+    mcp_send "$(jq -nc '{jsonrpc: "2.0", id: 1, method: "ping"}')"
+    run mcp_wait_for_response 1
+    assert_success
+
     run grep -F "mcp: cannot write log file ${BATS_TEST_TMPDIR}/server.log" "${MCP_SERVER_ERR}"
     assert_success
     run grep -F "Is a directory" "${MCP_SERVER_ERR}"
