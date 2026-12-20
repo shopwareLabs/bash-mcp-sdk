@@ -161,7 +161,7 @@ Set `BASE_IMAGE_DEBIAN` or `BASE_IMAGE_ALPINE` to override that build's base ima
 
 Debian is the glibc/GNU run. Alpine adds only Bash and jq to musl/busybox, so a suite that leans on a dev-machine tool fails there.
 
-The `bash-<major>.<minor>` legs run the same suite on the official Bash images CI uses, 5.1 and 5.3. A leg fails when the image's Bash is not the named one. Debian and Alpine run their distro Bash, 5.2 at the default base images.
+The `bash-<major>.<minor>` legs run the same suite on the official Bash images CI uses, 5.1 and 5.3. A leg fails when the image's Bash is not the named one. Debian and Alpine run their distro Bash at the default base images, 5.2 and 5.3 respectively.
 
 Every leg gates, in bare and named runs alike.
 
