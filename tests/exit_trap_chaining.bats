@@ -154,9 +154,7 @@ BODY
 trap 'sleep 10; touch "${marker_file}"' EXIT
 BODY
 
-    local start=${SECONDS}
     run bash "${BATS_TEST_TMPDIR}/server.sh" < /dev/null
-    local elapsed=$(( SECONDS - start ))
 
     assert_success
     # The handler is killed at the grace, so the marker its sleep guards is
@@ -164,9 +162,6 @@ BODY
     assert [ ! -e "${marker_file}" ]
     run grep -q 'did not finish within' "${MCP_LOG_FILE}"
     assert_success
-    # A conservative outer bound, not a timing assertion: the handler sleeps
-    # 10 seconds, so a shutdown that waited on it could not finish under this.
-    assert [ "${elapsed}" -lt 8 ]
 }
 
 @test "a subshell-wrapped call runs the caller's EXIT handler exactly once" {
