@@ -72,8 +72,14 @@ setup() {
 }
 
 teardown() {
+    # Release a grace-loop sleep stub a failed assertion left waiting, so the
+    # stub's paused sleep returns and the server can finish its teardown.
+    if [[ -n "${GRACE_RELEASE_FILE:-}" ]]; then
+        : > "${GRACE_RELEASE_FILE}"
+    fi
     mcp_stop_server
-    unset SLOW_MARKER_FILE CHILD_PID_FILE CANCEL_HOOK_FILE HOOK_CHILD_PID_FILE SLOW_SECS
+    unset SLOW_MARKER_FILE CHILD_PID_FILE CANCEL_HOOK_FILE HOOK_CHILD_PID_FILE SLOW_SECS \
+        REAL_SLEEP GRACE_ARMED GRACE_PAUSED GRACE_ITERATIONS GRACE_RELEASE_FILE
 }
 
 # Start the fixture server and a `slow` tools/call with id <id> whose tool
@@ -670,7 +676,35 @@ _response_summary() {
 }
 
 @test "the cancellation grace waits for a TERM-ignoring group member" {
+    local real_sleep grace_armed grace_paused grace_release grace_iterations client_path
+    real_sleep="$(type -P sleep)"
+    grace_armed="${BATS_TEST_TMPDIR}/grace.armed"
+    grace_paused="${BATS_TEST_TMPDIR}/grace.paused"
+    grace_release="${BATS_TEST_TMPDIR}/grace.release"
+    grace_iterations="${BATS_TEST_TMPDIR}/grace.iterations"
+    export REAL_SLEEP="${real_sleep}" GRACE_ARMED="${grace_armed}" \
+        GRACE_PAUSED="${grace_paused}" GRACE_ITERATIONS="${grace_iterations}" \
+        GRACE_RELEASE_FILE="${grace_release}"
+
+    # The stub is placed on PATH before the server starts and removed from the
+    # test shell's PATH right after; it stays unarmed until the server is up,
+    # then intercepts only the grace loop's `sleep 0.1`. Every other sleep — the
+    # fixture child's `sleep 1` and the harness's startup polls before arming —
+    # reaches the real sleep.
+    client_path="${PATH}"
+    # shellcheck disable=SC2016 # the stub is run by /bin/sh, so its "$1", "$@" and "${...}" stay literal here.
+    put_stub_on_path sleep 'if [ "$#" -ne 1 ] || [ "$1" != 0.1 ] || [ ! -e "${GRACE_ARMED}" ]; then
+    exec "${REAL_SLEEP}" "$@"
+fi
+echo run >> "${GRACE_ITERATIONS}"
+if [ ! -e "${GRACE_PAUSED}" ]; then
+    echo paused > "${GRACE_PAUSED}"
+    while [ ! -e "${GRACE_RELEASE_FILE}" ]; do "${REAL_SLEEP}" 0.05; done
+fi'
     mcp_start_server "${CANCELLATION_SERVER}"
+    export PATH="${client_path}"
+    : > "${grace_armed}"
+
     mcp_send '{"jsonrpc":"2.0","id":621,"method":"tools/call","params":{"name":"term_wrapper_stubborn_child","arguments":{}}}'
 
     run mcp_wait_for_file "${CHILD_PID_FILE}" 5
@@ -679,16 +713,28 @@ _response_summary() {
     child_pid="$(<"${CHILD_PID_FILE}")"
 
     mcp_send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":621}}'
-    # The wrapper dies on the TERM and the child does not. No log line marks the
-    # grace in progress, so the child is sampled one second into the two-second
-    # grace: a teardown that measured only the wrapper would already have killed
-    # the group by then.
-    run mcp_wait_for_exit "${child_pid}" 1
-    assert_failure 1
-    # The escalation is logged only when a member other than the sentinel was
-    # still alive at the end of the grace, and it is what ends the child.
-    run mcp_wait_for_log fixed 'Tool term_wrapper_stubborn_child ignored SIGTERM; process group killed' 3
+
+    # The wrapper dies on the TERM and the child does not. The stub pauses the
+    # grace loop on its first sleep, so the child is checked alive while the
+    # loop is held inside the grace; a teardown that measured only the wrapper
+    # would already have killed the group. The handshake pins the ordering and
+    # the iteration count, not wall-clock duration.
+    run mcp_wait_for_file "${grace_paused}" 5
     assert_success
+    local child_state
+    child_state="$(_mcp_proc_state "${child_pid}")"
+    if [[ -z "${child_state}" || "${child_state}" == Z* ]]; then
+        fail "the TERM-ignoring child was already gone while the grace loop was paused"
+    fi
+
+    : > "${grace_release}"
+    # The escalation is logged only when a member other than the sentinel was
+    # still alive at the end of the grace, and it is what ends the child. Its
+    # arrival also means the released loop ran to completion.
+    run mcp_wait_for_log fixed 'Tool term_wrapper_stubborn_child ignored SIGTERM; process group killed' 5
+    assert_success
+    run grep -c '' "${grace_iterations}"
+    assert_output "20"
     run mcp_wait_for_exit "${child_pid}" 3
     assert_success
     run mcp_assert_no_response 621 1
@@ -696,19 +742,44 @@ _response_summary() {
 }
 
 @test "cancelling a TERM-compliant tool does not wait out the grace" {
-    # The sentinel in the tool's group outlives the tool by design and ignores
-    # TERM, so a grace period measured against the group's raw liveness would
-    # hold every cancellation for its full two seconds. The teardown is pinned
-    # to the tool's own death instead: the cancellation line — the last thing a
-    # teardown writes — has to land well inside the grace, not at its end.
-    # The tool sleeps far longer than the poll window below, so a teardown that
-    # waited on the sentinel could not produce the line in time.
+    local real_sleep grace_armed grace_iterations client_path
+    real_sleep="$(type -P sleep)"
+    grace_armed="${BATS_TEST_TMPDIR}/grace.armed"
+    grace_iterations="${BATS_TEST_TMPDIR}/grace.iterations"
+    : > "${grace_iterations}"
+    export REAL_SLEEP="${real_sleep}" GRACE_ARMED="${grace_armed}" \
+        GRACE_ITERATIONS="${grace_iterations}"
+
+    # The stub is on the server's PATH and armed only after the tool call has
+    # started, so the harness's startup polls and the fixture's sleeps reach
+    # the real sleep. Only the grace loop's `sleep 0.1` is counted.
+    client_path="${PATH}"
+    # shellcheck disable=SC2016 # the stub is run by /bin/sh, so its "$1", "$@" and "${...}" stay literal here.
+    put_stub_on_path sleep 'if [ "$#" -ne 1 ] || [ "$1" != 0.1 ] || [ ! -e "${GRACE_ARMED}" ]; then
+    exec "${REAL_SLEEP}" "$@"
+fi
+echo run >> "${GRACE_ITERATIONS}"
+exec "${REAL_SLEEP}" "$@"'
     _start_slow_call 641 30
+    export PATH="${client_path}"
+    : > "${grace_armed}"
 
     mcp_send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":641}}'
 
-    run mcp_wait_for_log regex 'Cancelled tools/call 641' 1
+    # The sentinel in the tool's group outlives the tool by design and ignores
+    # TERM, so a grace period measured against the group's raw liveness would
+    # hold the cancellation for its full two seconds and then log an escalation.
+    # The teardown is pinned to the tool's own death instead: the cancellation
+    # log arrives without the grace loop exhausting its 20 sleeps, and no
+    # escalation is logged. `kill -TERM` is asynchronous, so the loop may run
+    # once before the tool leaves the process table; the count is a bound, not
+    # zero.
+    run mcp_wait_for_log regex 'Cancelled tools/call 641' 10
     assert_success
+    run grep -c '' "${grace_iterations}"
+    assert [ "${output}" -lt 20 ]
+    run grep -qF 'Tool slow ignored SIGTERM; process group killed' "${MCP_LOG_FILE}"
+    assert_failure 1
 
     run mcp_assert_no_response 641 1
     assert_success
@@ -762,11 +833,8 @@ _response_summary() {
     assert_success
 
     # The EOF the nested dispatch read was its own stdin, never the client's,
-    # so the server is still here and still answering requests. Its liveness is
-    # asserted before the write below: a server that has already stopped leaves
-    # the write below to die on a broken pipe instead of failing here.
-    run mcp_wait_for_exit "${MCP_SERVER_PID}" 1
-    assert_failure
+    # so the server is still here and still answering requests: a server that
+    # has stopped leaves this ping unanswered.
     mcp_send '{"jsonrpc":"2.0","id":1102,"method":"ping"}'
     run mcp_wait_for_response 1102 5
     assert_success
@@ -783,7 +851,7 @@ _response_summary() {
     run mcp_wait_for_file "${SLOW_MARKER_FILE}" 5
     assert_success
     mcp_send '{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1103}}'
-    run mcp_wait_for_log regex 'Cancelled tools/call 1103' 1
+    run mcp_wait_for_log regex 'Cancelled tools/call 1103' 10
     assert_success
     run mcp_assert_no_response 1103 1
     assert_success

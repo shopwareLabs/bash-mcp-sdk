@@ -29,6 +29,7 @@ setup() {
 
 teardown() {
     mcp_stop_server
+    unset REAL_SLEEP GRACE_ITERATIONS
 }
 
 @test "a handler chained into a SIGTERM teardown runs with /dev/null as its stdin, not the client's stream" {
@@ -149,24 +150,37 @@ BODY
 
 @test "a chained handler that overruns the grace is killed and logged" {
     local marker_file="${BATS_TEST_TMPDIR}/late-marker"
+    local real_sleep grace_iterations client_path
+    real_sleep="$(type -P sleep)"
+    grace_iterations="${BATS_TEST_TMPDIR}/grace.iterations"
+    : > "${grace_iterations}"
+    export REAL_SLEEP="${real_sleep}" GRACE_ITERATIONS="${grace_iterations}"
+
+    # Count the grace loop's `sleep 0.1` polls through a server-PATH stub; the
+    # handler's `sleep 10` and the test's own sleeps reach the real sleep.
+    client_path="${PATH}"
+    # shellcheck disable=SC2016 # the stub is run by /bin/sh, so its "$1" and "$@" stay literal here.
+    put_stub_on_path sleep 'if [ "$#" -ne 1 ] || [ "$1" != 0.1 ]; then
+    exec "${REAL_SLEEP}" "$@"
+fi
+echo run >> "${GRACE_ITERATIONS}"
+exec "${REAL_SLEEP}" "$@"'
 
     write_server "${BATS_TEST_TMPDIR}/server.sh" <<BODY
 trap 'sleep 10; touch "${marker_file}"' EXIT
 BODY
 
-    local start=${SECONDS}
     run bash "${BATS_TEST_TMPDIR}/server.sh" < /dev/null
-    local elapsed=$(( SECONDS - start ))
+    export PATH="${client_path}"
 
     assert_success
     # The handler is killed at the grace, so the marker its sleep guards is
-    # never written and the overrun is logged.
+    # never written, the overrun is logged, and the grace ran all 20 polls.
     assert [ ! -e "${marker_file}" ]
     run grep -q 'did not finish within' "${MCP_LOG_FILE}"
     assert_success
-    # A conservative outer bound, not a timing assertion: the handler sleeps
-    # 10 seconds, so a shutdown that waited on it could not finish under this.
-    assert [ "${elapsed}" -lt 8 ]
+    run grep -c '' "${grace_iterations}"
+    assert_output "20"
 }
 
 @test "a subshell-wrapped call runs the caller's EXIT handler exactly once" {
