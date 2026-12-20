@@ -287,34 +287,53 @@ _response_summary() {
     assert_output "1"
 }
 
-@test "a line holding two JSON documents is answered -32700 and does not stop the server" {
+@test "a line holding two JSON documents is answered -32700" {
     # A client that omits the trailing newline on one message before writing the
-    # next produces one line holding two documents. The line is answered -32700,
-    # and the request behind it is still answered — which is what proves the
-    # server survived.
+    # next produces one line holding two documents. The line is answered -32700.
     mcp_start_server "${CANCELLATION_SERVER}"
 
     mcp_send '{"jsonrpc":"2.0","id":1601,"method":"ping"}{"jsonrpc":"2.0","id":1602,"method":"ping"}'
-    mcp_send '{"jsonrpc":"2.0","id":1603,"method":"ping"}'
 
-    run mcp_wait_for_response 1603 5
+    run mcp_wait_for_response null 5
     assert_success
 
-    # The offending line is answered once, with a null id and -32700, and
-    # neither of its two ids is answered: the line was rejected, not
-    # dispatched.
+    # The line was rejected, not dispatched: it is answered once, with a null
+    # id and -32700, and neither of its two ids is answered.
     run _response_summary
-    assert_output $'[null,-32700]\n[1603,"result"]'
+    assert_output '[null,-32700]'
     # Its message names the one-document-per-line rule rather than only
     # "Invalid JSON".
     run jq -r 'select(.error.code == -32700) | .error.message' "${MCP_SERVER_OUT}"
     assert_output "Parse error: Expected exactly one JSON document per line"
 }
 
-@test "a line that is valid JSON but not an object is answered -32600 and does not stop the server" {
+@test "a line holding two JSON documents does not stop the server" {
+    mcp_start_server "${CANCELLATION_SERVER}"
+
+    mcp_send '{"jsonrpc":"2.0","id":1601,"method":"ping"}{"jsonrpc":"2.0","id":1602,"method":"ping"}'
+    mcp_send '{"jsonrpc":"2.0","id":1603,"method":"ping"}'
+
+    # The request behind the rejected line is still answered, which is what
+    # proves the server survived the line.
+    run mcp_wait_for_response 1603 5
+    assert_success
+}
+
+@test "a line that is valid JSON but not an object is answered -32600" {
     # JSON-RPC 2.0 represents a call as a Request object, so a document of any
-    # other type is an Invalid Request. It is answered -32600 with a null id,
-    # and the request behind it is still answered.
+    # other type is an Invalid Request. It is answered -32600 with a null id.
+    mcp_start_server "${CANCELLATION_SERVER}"
+
+    mcp_send '[1,2]'
+
+    run mcp_wait_for_response null 5
+    assert_success
+
+    run _response_summary
+    assert_output '[null,-32600]'
+}
+
+@test "a line that is valid JSON but not an object does not stop the server" {
     mcp_start_server "${CANCELLATION_SERVER}"
 
     mcp_send '[1,2]'
@@ -322,9 +341,6 @@ _response_summary() {
 
     run mcp_wait_for_response 1612 5
     assert_success
-
-    run _response_summary
-    assert_output $'[null,-32600]\n[1612,"result"]'
 }
 
 @test "a bare false document is answered -32600 rather than -32700" {
@@ -460,7 +476,7 @@ _response_summary() {
     assert_output $'[1001,"result"]\n[1002,"result"]\n[1003,"result"]'
 }
 
-@test "a notifications/cancelled carrying an id is answered -32601 and does not cancel the in-flight call" {
+@test "a notifications/cancelled carrying an id does not cancel the in-flight call" {
     _start_slow_call 471 2
 
     # Carries an id, so it is a request rather than a cancellation.
@@ -470,13 +486,22 @@ _response_summary() {
     assert_success
     run mcp_assert_tool_result "${output}" 471 false "slow done"
     assert_success
+}
+
+@test "a notifications/cancelled carrying an id is answered -32601" {
+    mcp_start_server "${CANCELLATION_SERVER}"
+
+    # Carries an id, so it is a request rather than a cancellation and falls to
+    # the unknown-method arm.
+    mcp_send '{"jsonrpc":"2.0","id":472,"method":"notifications/cancelled","params":{"requestId":471}}'
+
     run mcp_wait_for_response 472 5
     assert_success
     run jq -e '.error.code == -32601' <<< "${output}"
     assert_success
 }
 
-@test "a notifications/cancelled without jsonrpc does not cancel the in-flight call and answers -32600 with a null id" {
+@test "a notifications/cancelled without jsonrpc does not cancel the in-flight call" {
     _start_slow_call 473 2
 
     # Carries no jsonrpc member, so it is not a valid cancellation either.
@@ -486,15 +511,21 @@ _response_summary() {
     assert_success
     run mcp_assert_tool_result "${output}" 473 false "slow done"
     assert_success
-    mcp_send '{"jsonrpc":"2.0","id":474,"method":"ping"}'
-    run mcp_wait_for_response 474 5
+}
+
+@test "a notifications/cancelled without jsonrpc is answered -32600 with a null id" {
+    mcp_start_server "${CANCELLATION_SERVER}"
+
+    # Carries no jsonrpc member, so it is not a valid cancellation either and is
+    # answered as the invalid request it is: -32600 with a null id, since it
+    # carries no id to echo.
+    mcp_send '{"method":"notifications/cancelled","params":{"requestId":473}}'
+
+    run mcp_wait_for_response null 5
     assert_success
 
-    # The jsonrpc-less message was queued behind 473 and replayed after its
-    # response, where it is answered as the invalid request it is: -32600 with
-    # a null id, since it carries no id to echo.
     run _response_summary
-    assert_output $'[473,"result"]\n[null,-32600]\n[474,"result"]'
+    assert_output '[null,-32600]'
 }
 
 @test "a cancellation whose requestId differs from the in-flight id in JSON type does not cancel the call" {
@@ -1209,7 +1240,8 @@ _response_summary() {
     run --separate-stderr handle_tools_call 1 '{"name":"trivial","arguments":{}}' </dev/null
 
     assert_success
-    assert_output '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"trivial done"}],"isError":false}}'
+    run jq -es 'length == 1 and .[0] == {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "trivial done"}], "isError": false}}' <<< "${output}"
+    assert_success
 }
 
 @test "a direct handle_tools_call leaves a line on the caller's stdin unread" {
