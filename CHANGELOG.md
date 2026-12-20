@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [7.0.0] - 2026-12-20
+
 ### Added
 
 - A server that declares a `capabilities.resources` object in `MCP_CONFIG_FILE` answers `resources/list` with `{"resources":[]}` and `resources/templates/list` with `{"resourceTemplates":[]}`. The request's `params` must be an object. Any other type answers `-32602 Invalid params: expected an object`. An object with a `cursor` member answers `-32602 Invalid params: cursor is not valid: this server issues no cursor`, because the server issues no cursor.
@@ -156,7 +158,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - BATS suites covering the validator, the logging surface, and the guarantee that the file sources nothing and serves the protocol on its own.
 - ShellCheck and BATS in CI.
 
-[Unreleased]: https://github.com/shopwareLabs/bash-mcp-sdk/compare/v6.0.0...HEAD
+[Unreleased]: https://github.com/shopwareLabs/bash-mcp-sdk/compare/v7.0.0...HEAD
+[7.0.0]: https://github.com/shopwareLabs/bash-mcp-sdk/compare/v6.0.0...v7.0.0
 [6.0.0]: https://github.com/shopwareLabs/bash-mcp-sdk/compare/v5.2.1...v6.0.0
 [5.2.1]: https://github.com/shopwareLabs/bash-mcp-sdk/compare/v5.2.0...v5.2.1
 [5.2.0]: https://github.com/shopwareLabs/bash-mcp-sdk/compare/v5.1.0...v5.2.0
