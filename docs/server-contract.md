@@ -164,7 +164,7 @@ Errexit ends a hook with the status of the command it stopped at. A hook killed 
 
 Each of these cases is logged at `ERROR`.
 
-Bash ignores errexit inside a function called from an `if` condition, a `||` or `&&` list, or a `!` command. Called from such a context, `process_request` or `handle_tools_call` runs a hook whose errexit has no effect. The hook then runs past a failing command. BATS `run` is one such context.
+Bash ignores errexit inside a function called from an `if` condition, a `||` or `&&` list, or a `!` command. Called from such a context, `process_request` or `handle_tools_call` runs a hook whose errexit has no effect. The hook then runs past a failing command.
 
 `run_mcp_server` calls `process_request` as a plain statement. A call that comes in over the server loop therefore honors the hook's errexit when the server script calls `run_mcp_server` as a plain statement too. A script that calls it as `run_mcp_server || exit 1` or `if ! run_mcp_server` puts the whole server loop in such a context. The hook's errexit then has no effect.
 
