@@ -185,6 +185,41 @@ setup() {
     assert_output 'Invalid value(s): name="ABC" does not match pattern ^[a-z]+$.'
 }
 
+@test "validate_tool_arguments: a value ending in a newline is rejected by an end-anchored pattern" {
+    _write_one_tool '{"type": "object", "properties": {"x": {"type": "string", "pattern": "^[A-Z][a-zA-Z0-9]+$"}}}'
+    run validate_tool_arguments "one" '{"x": "Swag\n"}'
+    assert_failure 1
+    assert_output 'Invalid value(s): x="Swag\n" does not match pattern ^[A-Z][a-zA-Z0-9]+$.'
+}
+
+@test "validate_tool_arguments: a valid value still matches an end-anchored pattern" {
+    _write_one_tool '{"type": "object", "properties": {"x": {"type": "string", "pattern": "^[A-Z][a-zA-Z0-9]+$"}}}'
+    run validate_tool_arguments "one" '{"x": "Swag"}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: an escaped literal dollar in a pattern still matches it" {
+    _write_one_tool '{"type": "object", "properties": {"x": {"type": "string", "pattern": "^\\$$"}}}'
+    run validate_tool_arguments "one" '{"x": "$"}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: a literal dollar inside a character class still matches it" {
+    _write_one_tool '{"type": "object", "properties": {"x": {"type": "string", "pattern": "^[$]$"}}}'
+    run validate_tool_arguments "one" '{"x": "$"}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: a pattern that consumes a trailing newline still accepts it" {
+    _write_one_tool '{"type": "object", "properties": {"x": {"type": "string", "pattern": "^Swag\\n$"}}}'
+    run validate_tool_arguments "one" '{"x": "Swag\n"}'
+    assert_success
+    assert_output ""
+}
+
 @test "validate_tool_arguments: an array item of the wrong type is rejected and names the index" {
     run validate_tool_arguments "typed" '{"name": "abc", "tags": ["a", 5]}'
     assert_failure 1
@@ -734,6 +769,33 @@ _assert_union_rejects() {
     run validate_tool_arguments "nested" '{"codes": ["ABC", "abc"]}'
     assert_failure 1
     assert_output 'Invalid value(s): codes[1]="abc" does not match pattern ^[A-Z]{3}$.'
+}
+
+@test "validate_tool_arguments: an array element ending in a newline is rejected by an items pattern" {
+    run validate_tool_arguments "nested" '{"codes": ["ABC\n"]}'
+    assert_failure 1
+    assert_output 'Invalid value(s): codes[0]="ABC\n" does not match pattern ^[A-Z]{3}$.'
+}
+
+@test "validate_tool_arguments: a nested property value ending in a newline is rejected by its pattern" {
+    _write_one_tool '{"type": "object", "properties": {"o": {"type": "object", "properties": {"x": {"type": "string", "pattern": "^[A-Z]+$"}}}}}'
+    run validate_tool_arguments "one" '{"o": {"x": "AB\n"}}'
+    assert_failure 1
+    assert_output 'Invalid value(s): o.x="AB\n" does not match pattern ^[A-Z]+$.'
+}
+
+@test "validate_tool_arguments: an additionalProperties value ending in a newline is rejected by its pattern" {
+    _write_one_tool '{"type": "object", "additionalProperties": {"type": "string", "pattern": "^[A-Z]+$"}}'
+    run validate_tool_arguments "one" '{"k": "AB\n"}'
+    assert_failure 1
+    assert_output 'Invalid value(s): k="AB\n" does not match pattern ^[A-Z]+$.'
+}
+
+@test "validate_tool_arguments: a oneOf branch pattern rejects a value ending in a newline" {
+    _write_one_tool '{"type": "object", "properties": {"x": {"oneOf": [{"type": "string", "pattern": "^[A-Z]+$"}, {"type": "integer"}]}}}'
+    run validate_tool_arguments "one" '{"x": "AB\n"}'
+    assert_failure 1
+    assert_output 'Invalid value(s): x="AB\n" matches no oneOf alternative.'
 }
 
 @test "validate_tool_arguments: a top-level schema-valued additionalProperties checks each undeclared value" {
