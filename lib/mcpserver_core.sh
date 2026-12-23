@@ -772,6 +772,29 @@ _mcp_validate_against_schema() {
         '
         if length == 2 then . else error("expected one schema and one arguments document") end
         | .[0] as $schema | .[1] as $args |
+        # The regex engine jq uses matches `$` before a trailing newline as
+        # well as at the end of the input, whereas ECMA-262 `$` matches only
+        # at the end. Rewrite an unescaped `$` outside a character class to
+        # the Oniguruma absolute-end anchor `\z` for matching; the shape check
+        # and the error message keep the pattern as written.
+        def ecma_pattern($p):
+            reduce ($p | explode[]) as $c
+              ({out: [], escaped: false, in_class: false};
+               if .escaped then
+                   .out += [$c] | .escaped = false
+                 elif $c == 92 then
+                   .out += [$c] | .escaped = true
+                 elif .in_class then
+                   (if $c == 93 then .in_class = false else . end)
+                   | .out += [$c]
+                 elif $c == 91 then
+                   .in_class = true | .out += [$c]
+                 elif $c == 36 then
+                   .out += [92, 122]
+                 else
+                   .out += [$c]
+                 end)
+            | .out | implode;
         # A declared `type` is one name or a list of alternatives, so it is
         # normalized to a list and one comparison serves both forms.
         # `"integer"` treats a whole-valued JSON number as satisfying it (JSON
@@ -843,7 +866,7 @@ _mcp_validate_against_schema() {
             | $type_violations[],
               ( ($s.pattern // empty) as $pat
                 | select(($v | type) == "string")
-                | select(($v | test($pat)) | not)
+                | select(($v | test(ecma_pattern($pat))) | not)
                 | {c: "pattern", p: $path, pattern: $pat, v: $v} ),
               # The number gate mirrors how `pattern` skips a non-string value.
               # Where a `type` is declared, a non-number already failed the type

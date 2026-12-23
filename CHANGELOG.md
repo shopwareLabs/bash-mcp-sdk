@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Major**: the validator matches a schema `pattern` with ECMA-262 `$` semantics: `$` matches only at the end of the input, not before a trailing newline. A value such as `"Swag\n"` now fails an anchored pattern like `^[A-Z][a-zA-Z0-9]+$` with the usual pattern `isError` result naming its path and the pattern as written, where it previously reached the tool function. An escaped `\$` and a `$` inside a character class stay literal, and a pattern that consumes a trailing newline such as `^Swag\n$` still matches it.
+
 ## [7.0.0] - 2026-12-20
 
 ### Added

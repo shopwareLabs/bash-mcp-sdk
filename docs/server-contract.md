@@ -77,6 +77,8 @@ Every `inputSchema` in `tools.json` is enforced before the tool function runs. T
 
 Each of these keywords must hold a value of its own type. `type` is a string or a non-empty array of strings. The bounds are numbers. `pattern` is a string that compiles as a regular expression.
 
+A `pattern` uses ECMA-262 regular-expression semantics without flags: `$` matches only at the end of the input, not before a trailing newline. An escaped `\$` and a `$` inside a character class are literal. The compile check and the pattern an error message shows use the pattern as written.
+
 `required` is an array of strings. `enum` is an array. `properties` is an object whose values are objects. `items` is an object.
 
 `additionalProperties` is a boolean or an object. `oneOf` is an array of objects. The `inputSchema` itself is an object. A present `null` counts as the wrong type, and so does `false` for every keyword except `additionalProperties`.
