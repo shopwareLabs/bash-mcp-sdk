@@ -73,9 +73,9 @@ A tool may also define an optional `tool_<name>_cancel` hook, which the server c
 
 The hook is resolved by name, and only a shell function counts. A hook is not a tool: `tool_foo_cancel` is callable as tool `foo_cancel` only when `tools.json` declares `foo_cancel`. A declared tool named `foo_cancel` is still the cancellation hook of `foo`, and it is called when `foo` is cancelled. Do not declare a tool `<other>_cancel` unless that is what you mean.
 
-Every `inputSchema` in `tools.json` is enforced before the tool function runs. The keywords are `required`, `properties`, `additionalProperties`, `type`, `pattern`, `minimum` / `maximum` / `exclusiveMinimum` / `exclusiveMaximum`, `items`, `enum`, and `oneOf`.
+Every `inputSchema` in `tools.json` is enforced before the tool function runs. The keywords are `required`, `properties`, `additionalProperties`, `type`, `pattern`, `minLength` / `maxLength`, `minimum` / `maximum` / `exclusiveMinimum` / `exclusiveMaximum`, `items`, `enum`, and `oneOf`.
 
-Each of these keywords must hold a value of its own type. `type` is a string or a non-empty array of strings. The bounds are numbers. `pattern` is a string that compiles as a regular expression.
+Each of these keywords must hold a value of its own type. `type` is a string or a non-empty array of strings. The range bounds are numbers. `minLength` and `maxLength` are non-negative integers. `pattern` is a string that compiles as a regular expression.
 
 `required` is an array of strings. `enum` is an array. `properties` is an object whose values are objects. `items` is an object.
 
@@ -83,19 +83,21 @@ Each of these keywords must hold a value of its own type. `type` is a string or 
 
 A schema holding a keyword of the wrong type is not dispatched. The call returns an `isError` result, `Cannot validate arguments for <tool>: its inputSchema keyword(s) have the wrong type: <path> must be <shape>.` The message names each wrong-typed keyword the check reaches, for example `properties.x.required must be an array of strings`.
 
-The check tests each keyword's JSON type, and that a `pattern` compiles, not whether any value can satisfy the schema. A `type` that names no JSON Schema type, such as `"int"`, an empty `enum` and an empty `oneOf` pass it. The validator then rejects every value given at that position as an argument error. A call that omits an optional property of that kind still runs the tool.
+The check tests each keyword's JSON type, that a `pattern` compiles and that a length bound is a non-negative integer, not whether any value can satisfy the schema. A `type` that names no JSON Schema type, such as `"int"`, an empty `enum` and an empty `oneOf` pass it. The validator then rejects every value given at that position as an argument error. A call that omits an optional property of that kind still runs the tool.
 
 These keywords apply inside nested schemas too: a property's own schema, a schema given as `additionalProperties`, `items`, and each `oneOf` branch. `additionalProperties: false` rejects undeclared properties. A schema there checks each undeclared property's value. A nested defect names its path, such as `options.limit` or `tags[1]`.
 
 A value satisfies `oneOf` when it passes exactly one branch. Matching no branch, or more than one, is a defect. Keywords next to `oneOf` are still checked.
 
-The annotation keywords `title`, `description`, `default`, `examples`, `format`, `$schema`, `$id`, `$comment`, `deprecated`, `readOnly` and `writeOnly` are accepted and not checked. A schema using any other keyword, `minLength` or `anyOf` for example, is not dispatched. The call returns an `isError` result naming the path of each such keyword.
+The annotation keywords `title`, `description`, `default`, `examples`, `format`, `$schema`, `$id`, `$comment`, `deprecated`, `readOnly` and `writeOnly` are accepted and not checked. A schema using any other keyword, `anyOf` or `uniqueItems` for example, is not dispatched. The call returns an `isError` result naming the path of each such keyword.
 
 A `type` on a property or on `items` may be one name or a list of alternatives (e.g. `"type": ["integer", "string"]`). A value satisfies it by matching any member.
 
 A range bound applies only to a number-valued argument. A string, boolean, or other non-number carries no bound. Only the numeric form of `exclusiveMinimum` and `exclusiveMaximum` is enforced. The JSON Schema draft-04 boolean form `"exclusiveMinimum": true` is a keyword of the wrong type.
 
-Diagnostics report one class of defect, the first in this order that occurs anywhere in the arguments. The order is missing parameter, unknown parameter, type, pattern, range, array item type or enum, enum, `oneOf`. Every defect of that class is listed.
+A length bound applies only to a string-valued argument; a number, boolean, array, object or `null` carries no length bound. `minLength` and `maxLength` count Unicode code points, matching JSON Schema. A value that breaks a length bound is reported as `Invalid length(s): <path>=<value> shorter than minLength <n>.` or `Invalid length(s): <path>=<value> longer than maxLength <n>.`
+
+Diagnostics report one class of defect, the first in this order that occurs anywhere in the arguments. The order is missing parameter, unknown parameter, type, pattern, length, range, array item type or enum, enum, `oneOf`. Every defect of that class is listed.
 
 A declared tool whose entry has no `inputSchema`, or a `null` one, is not dispatched. The call returns an `isError` result instead. A name `tools.json` declares more than once also returns an `isError` result.
 

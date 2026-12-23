@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- The validator enforces `minLength` and `maxLength` against string-valued arguments. Both keywords must be non-negative integers; any other value, such as `"1"`, `1.5`, `-1`, `null` or a boolean, is refused as a keyword of the wrong type with `... must be a non-negative integer`. The bounds count Unicode code points and apply at every checked schema position, including `properties`, schema-valued `additionalProperties`, `items` and `oneOf` branches. A non-string value without a declared type carries no length bound. A violation is reported as `Invalid length(s): <path>=<value> shorter than minLength <n>.` or `Invalid length(s): <path>=<value> longer than maxLength <n>.`, after `pattern` and before `range` in the diagnostic precedence order. Schemas that used either keyword were previously refused as using a keyword the validator does not enforce.
+
 ## [7.0.0] - 2026-12-20
 
 ### Added

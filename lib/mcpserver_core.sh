@@ -708,8 +708,9 @@ _mcp_tool_schema() {
 
 # Validate call arguments against the tool's declared inputSchema, rejecting
 # arguments that are not a JSON object. The enforced keywords, their accepted
-# value types, the union-type rule, the range-bound rule and the diagnostic
-# precedence order are docs/server-contract.md §Tool functions.
+# value types, the union-type rule, the range-bound rule, the length-bound
+# rule and the diagnostic precedence order are docs/server-contract.md
+# §Tool functions.
 # The schema comes from _mcp_tool_schema, so a tool the tools list does not
 # declare exactly once with a non-null inputSchema is rejected rather than
 # skipped, and so is a tools list that cannot be read, whether it is missing,
@@ -845,6 +846,14 @@ _mcp_validate_against_schema() {
                 | select(($v | type) == "string")
                 | select(($v | test($pat)) | not)
                 | {c: "pattern", p: $path, pattern: $pat, v: $v} ),
+              # A length bound applies only to a string-valued argument, as
+              # `pattern` does; where no `type` is declared, a non-string
+              # carries no length bound. jq counts Unicode code points.
+              ( select(($v | type) == "string")
+                | ( ($s.minLength // empty | {rel: "shorter than minLength", bound: ., ok: (($v | length) >= .)}),
+                    ($s.maxLength // empty | {rel: "longer than maxLength",  bound: ., ok: (($v | length) <= .)}) )
+                | select(.ok | not)
+                | {c: "length", p: $path, rel: .rel, bound: .bound, v: $v} ),
               # The number gate mirrors how `pattern` skips a non-string value.
               # Where a `type` is declared, a non-number already failed the type
               # check; where none is, a range keyword must not start rejecting
@@ -906,8 +915,9 @@ _mcp_validate_against_schema() {
             ($s | keys[]) as $k
             | sub_path($path; $k) as $kp
             | if ($k | IN("type", "properties", "required", "additionalProperties",
-                          "items", "enum", "pattern", "minimum", "maximum",
-                          "exclusiveMinimum", "exclusiveMaximum", "oneOf",
+                          "items", "enum", "pattern", "minLength", "maxLength",
+                          "minimum", "maximum", "exclusiveMinimum",
+                          "exclusiveMaximum", "oneOf",
                           "title", "description", "default", "examples", "format",
                           "$schema", "$id", "$comment", "deprecated", "readOnly",
                           "writeOnly") | not) then
@@ -943,6 +953,11 @@ _mcp_validate_against_schema() {
                 elif ($k | IN("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")) then
                   select(($kv | type) != "number")
                   | {p: $kp, want: "a number"}
+                elif ($k | IN("minLength", "maxLength")) then
+                  select(($kv | type) != "number"
+                         or (type_ok("integer"; $kv) | not)
+                         or $kv < 0)
+                  | {p: $kp, want: "a non-negative integer"}
                 elif $k == "pattern" then
                   select(($kv | type) != "string"
                          or (try ("" | test($kv) | false) catch true))
@@ -1006,6 +1021,10 @@ _mcp_validate_against_schema() {
             elif (of("pattern") | length) > 0 then
               "Invalid value(s): " + (of("pattern") | map(
                   .p + "=" + (.v | tojson) + " does not match pattern " + .pattern
+                ) | join("; ")) + "."
+            elif (of("length") | length) > 0 then
+              "Invalid length(s): " + (of("length") | map(
+                  .p + "=" + (.v | tojson) + " " + .rel + " " + (.bound | tojson)
                 ) | join("; ")) + "."
             elif (of("range") | length) > 0 then
               "Out-of-range value(s): " + (of("range") | map(

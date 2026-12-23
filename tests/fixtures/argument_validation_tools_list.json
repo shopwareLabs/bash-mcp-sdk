@@ -148,11 +148,25 @@
       }
     },
     {
-      "name": "short",
+      "name": "unenforced",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "s": {"type": "string", "minLength": 1}
+          "s": {"type": "string", "uniqueItems": true}
+        }
+      }
+    },
+    {
+      "name": "lengthy",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "s": {"type": "string", "minLength": 2, "maxLength": 4},
+          "name": {"type": "string", "pattern": "^[a-z]+$"},
+          "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+          "tags": {"type": "array", "items": {"type": "string"}},
+          "mode": {"enum": ["a", "b"]},
+          "v": {"oneOf": [{"type": "integer"}, {"type": "number"}]}
         }
       }
     },

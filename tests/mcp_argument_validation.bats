@@ -4,7 +4,8 @@
 #   validate_tool_arguments() and its wiring into handle_tools_call().
 # Enforces `required` always, `additionalProperties: false` when declared,
 # a declared `type` — one name or a list of alternatives — a declared
-# `pattern` (string values), `minimum`/`maximum`/`exclusiveMinimum`/
+# `pattern` (string values), `minLength`/`maxLength` (string values, counting
+# Unicode code points), `minimum`/`maximum`/`exclusiveMinimum`/
 # `exclusiveMaximum` (number values), a declared array `items.type`/
 # `items.enum` (each element), `enum` on any property present in the
 # call's arguments, and `oneOf`. The same keywords are enforced inside nested
@@ -12,7 +13,7 @@
 # `items` and each `oneOf` branch. A schema using any other keyword, annotations
 # aside, is refused, and so is one holding an enforced keyword of the wrong
 # type; the unknown-keyword refusal wins when both apply. Diagnostic precedence is
-# missing > unknown > type > pattern > range > items > enum > oneOf.
+# missing > unknown > type > pattern > length > range > items > enum > oneOf.
 # Sources lib/mcpserver_core.sh directly. Consumers vendor that file verbatim, so
 # this suite covers the validator wherever it is vendored.
 bats_require_minimum_version 1.11.0
@@ -51,7 +52,9 @@ setup() {
     #   extra  — a top-level schema-valued additionalProperties
     #   choice — v (oneOf whose integer and number branches overlap)
     #   annotated — annotation keywords at the root and on a property
-    #   short  — a property using minLength, which is not enforced
+    #   unenforced — a property using uniqueItems, which is not enforced
+    #   lengthy — length-keyword coverage: s (minLength+maxLength) plus
+    #             pattern/range/items/enum/oneOf properties for precedence
     #   anyof  — an anyOf nested in a property's oneOf branch
     #   rootone — a oneOf at the root schema: exactly one of a and b is required
     write_fixture_files "$(<"${REPO_ROOT}/tests/fixtures/argument_validation_tools_list.json")"
@@ -523,6 +526,212 @@ _assert_union_rejects() {
     assert_output ""
 }
 
+# --- validate_tool_arguments: string length keywords ---
+
+@test "validate_tool_arguments: a string at minLength is accepted" {
+    _write_one_tool '{"type": "object", "properties": {"s": {"type": "string", "minLength": 2, "maxLength": 4}}}'
+    run validate_tool_arguments "one" '{"s": "ab"}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: a string at maxLength is accepted" {
+    _write_one_tool '{"type": "object", "properties": {"s": {"type": "string", "minLength": 2, "maxLength": 4}}}'
+    run validate_tool_arguments "one" '{"s": "abcd"}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: a string below minLength is rejected naming property, value, and bound" {
+    _write_one_tool '{"type": "object", "properties": {"s": {"type": "string", "minLength": 2, "maxLength": 4}}}'
+    run validate_tool_arguments "one" '{"s": "a"}'
+    assert_failure 1
+    assert_output 'Invalid length(s): s="a" shorter than minLength 2.'
+}
+
+@test "validate_tool_arguments: a string above maxLength is rejected naming property, value, and bound" {
+    _write_one_tool '{"type": "object", "properties": {"s": {"type": "string", "minLength": 2, "maxLength": 4}}}'
+    run validate_tool_arguments "one" '{"s": "abcde"}'
+    assert_failure 1
+    assert_output 'Invalid length(s): s="abcde" longer than maxLength 4.'
+}
+
+@test "validate_tool_arguments: a minLength of 0 accepts the empty string (guard: unchanged behavior)" {
+    _write_one_tool '{"type": "object", "properties": {"x": {"minLength": 0}}}'
+    run validate_tool_arguments "one" '{"x": ""}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: a maxLength of 0 rejects a non-empty string" {
+    _write_one_tool '{"type": "object", "properties": {"x": {"maxLength": 0}}}'
+    run validate_tool_arguments "one" '{"x": "a"}'
+    assert_failure 1
+    assert_output 'Invalid length(s): x="a" longer than maxLength 0.'
+}
+
+@test "validate_tool_arguments: length bounds count Unicode code points, not UTF-16 units or bytes" {
+    _write_one_tool '{"type": "object", "properties": {"s": {"type": "string", "minLength": 2, "maxLength": 2}}}'
+    run validate_tool_arguments "one" '{"s": "😀"}'
+    assert_failure 1
+    assert_output 'Invalid length(s): s="😀" shorter than minLength 2.'
+}
+
+@test "validate_tool_arguments: a one-code-point emoji at maxLength 1 is accepted" {
+    _write_one_tool '{"type": "object", "properties": {"s": {"type": "string", "maxLength": 1}}}'
+    run validate_tool_arguments "one" '{"s": "😀"}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: two length violations in one call are both named in one message" {
+    _write_one_tool '{"type": "object", "properties": {"a": {"minLength": 2}, "b": {"maxLength": 2}}}'
+    run validate_tool_arguments "one" '{"a": "x", "b": "xyz"}'
+    assert_failure 1
+    assert_output 'Invalid length(s): a="x" shorter than minLength 2; b="xyz" longer than maxLength 2.'
+}
+
+@test "validate_tool_arguments: a length violation in a nested property names its path" {
+    _write_one_tool '{"type": "object", "properties": {"o": {"type": "object", "properties": {"s": {"type": "string", "minLength": 2}}}}}'
+    run validate_tool_arguments "one" '{"o": {"s": "a"}}'
+    assert_failure 1
+    assert_output 'Invalid length(s): o.s="a" shorter than minLength 2.'
+}
+
+@test "validate_tool_arguments: a length violation in an array item names its index" {
+    _write_one_tool '{"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string", "minLength": 2}}}}'
+    run validate_tool_arguments "one" '{"tags": ["ab", "a"]}'
+    assert_failure 1
+    assert_output 'Invalid length(s): tags[1]="a" shorter than minLength 2.'
+}
+
+@test "validate_tool_arguments: a length violation in a schema-valued additionalProperties names the property" {
+    _write_one_tool '{"type": "object", "additionalProperties": {"type": "string", "maxLength": 2}}'
+    run validate_tool_arguments "one" '{"extra": "abc"}'
+    assert_failure 1
+    assert_output 'Invalid length(s): extra="abc" longer than maxLength 2.'
+}
+
+@test "validate_tool_arguments: a string inside a oneOf branch passes when it meets the branch length bounds" {
+    _write_one_tool '{"type": "object", "properties": {"choice": {"oneOf": [{"type": "string", "minLength": 2, "maxLength": 3}, {"type": "integer"}]}}}'
+    run validate_tool_arguments "one" '{"choice": "ab"}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: a string shorter than a oneOf branch minLength matches no branch" {
+    _write_one_tool '{"type": "object", "properties": {"choice": {"oneOf": [{"type": "string", "minLength": 2, "maxLength": 3}, {"type": "integer"}]}}}'
+    run validate_tool_arguments "one" '{"choice": "a"}'
+    assert_failure 1
+    assert_output 'Invalid value(s): choice="a" matches no oneOf alternative.'
+}
+
+@test "validate_tool_arguments: a string longer than a oneOf branch maxLength matches no branch" {
+    _write_one_tool '{"type": "object", "properties": {"choice": {"oneOf": [{"type": "string", "minLength": 2, "maxLength": 3}, {"type": "integer"}]}}}'
+    run validate_tool_arguments "one" '{"choice": "abcd"}'
+    assert_failure 1
+    assert_output 'Invalid value(s): choice="abcd" matches no oneOf alternative.'
+}
+
+@test "validate_tool_arguments: a number value with length keywords and no declared type is left unenforced" {
+    _write_one_tool '{"type": "object", "properties": {"min": {"minLength": 2}, "max": {"maxLength": 1}}}'
+    run validate_tool_arguments "one" '{"min": 0, "max": 100}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: a boolean value with length keywords and no declared type is left unenforced" {
+    _write_one_tool '{"type": "object", "properties": {"min": {"minLength": 2}, "max": {"maxLength": 1}}}'
+    run validate_tool_arguments "one" '{"min": true, "max": true}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: a null value with length keywords and no declared type is left unenforced" {
+    _write_one_tool '{"type": "object", "properties": {"min": {"minLength": 2}, "max": {"maxLength": 1}}}'
+    run validate_tool_arguments "one" '{"min": null, "max": null}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: an array value with length keywords and no declared type is left unenforced" {
+    _write_one_tool '{"type": "object", "properties": {"min": {"minLength": 2}, "max": {"maxLength": 1}}}'
+    run validate_tool_arguments "one" '{"min": ["a"], "max": ["a"]}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: an object value with length keywords and no declared type is left unenforced" {
+    _write_one_tool '{"type": "object", "properties": {"min": {"minLength": 2}, "max": {"maxLength": 1}}}'
+    run validate_tool_arguments "one" '{"min": {"a": 1}, "max": {"a": 1}}'
+    assert_success
+    assert_output ""
+}
+
+@test "validate_tool_arguments: length precedence — a missing required parameter is reported before a length violation" {
+    _write_one_tool '{"type": "object", "required": ["r"], "properties": {"r": {"type": "string"}, "s": {"minLength": 2}}}'
+    run validate_tool_arguments "one" '{"s": "a"}'
+    assert_failure 1
+    assert_output "Missing required parameter(s): r."
+}
+
+@test "validate_tool_arguments: length precedence — an unknown parameter is reported before a length violation" {
+    _write_one_tool '{"type": "object", "additionalProperties": false, "properties": {"s": {"minLength": 2}}}'
+    run validate_tool_arguments "one" '{"s": "a", "x": 1}'
+    assert_failure 1
+    assert_output "Unknown parameter(s): x. Allowed parameters: s."
+}
+
+@test "validate_tool_arguments: length precedence — a type violation is reported before an unrelated length violation" {
+    run validate_tool_arguments "lengthy" '{"limit": "x", "s": "a"}'
+    assert_failure 1
+    assert_output 'Invalid type(s): limit expected integer, got string ("x").'
+}
+
+@test "validate_tool_arguments: length precedence — a type violation on the same value is reported before its length violation" {
+    _write_one_tool '{"type": "object", "properties": {"x": {"type": "integer", "minLength": 2}}}'
+    run validate_tool_arguments "one" '{"x": "a"}'
+    assert_failure 1
+    assert_output 'Invalid type(s): x expected integer, got string ("a").'
+}
+
+@test "validate_tool_arguments: length precedence — a pattern violation is reported before an unrelated length violation" {
+    run validate_tool_arguments "lengthy" '{"name": "ABC", "s": "a"}'
+    assert_failure 1
+    assert_output 'Invalid value(s): name="ABC" does not match pattern ^[a-z]+$.'
+}
+
+@test "validate_tool_arguments: length precedence — a pattern violation on the same value is reported before its length violation" {
+    _write_one_tool '{"type": "object", "properties": {"s": {"type": "string", "pattern": "^[a-z]+$", "minLength": 5}}}'
+    run validate_tool_arguments "one" '{"s": "ABC"}'
+    assert_failure 1
+    assert_output 'Invalid value(s): s="ABC" does not match pattern ^[a-z]+$.'
+}
+
+@test "validate_tool_arguments: length precedence — a length violation is reported before an unrelated range violation" {
+    run validate_tool_arguments "lengthy" '{"s": "a", "limit": 0}'
+    assert_failure 1
+    assert_output 'Invalid length(s): s="a" shorter than minLength 2.'
+}
+
+@test "validate_tool_arguments: length precedence — a length violation is reported before an unrelated items violation" {
+    run validate_tool_arguments "lengthy" '{"s": "a", "tags": [7]}'
+    assert_failure 1
+    assert_output 'Invalid length(s): s="a" shorter than minLength 2.'
+}
+
+@test "validate_tool_arguments: length precedence — a length violation is reported before an unrelated enum violation" {
+    run validate_tool_arguments "lengthy" '{"s": "a", "mode": "z"}'
+    assert_failure 1
+    assert_output 'Invalid length(s): s="a" shorter than minLength 2.'
+}
+
+@test "validate_tool_arguments: length precedence — a length violation is reported before an unrelated oneOf violation" {
+    run validate_tool_arguments "lengthy" '{"s": "a", "v": "str"}'
+    assert_failure 1
+    assert_output 'Invalid length(s): s="a" shorter than minLength 2.'
+}
+
 # --- validate_tool_arguments: a declared integer against a large literal ---
 
 # `floor` converts its input to an IEEE-754 double, and at or above 2^52 =
@@ -753,17 +962,17 @@ _assert_union_rejects() {
 # A keyword the validator does not read would otherwise be waved through, so a
 # schema using one is refused.
 
-@test "validate_tool_arguments: a schema using minLength is refused naming the keyword's path" {
-    run validate_tool_arguments "short" '{"s": "abc"}'
+@test "validate_tool_arguments: a schema using uniqueItems is refused naming the keyword's path" {
+    run validate_tool_arguments "unenforced" '{"s": "abc"}'
     assert_failure 1
-    assert_output "Cannot validate arguments for short: its inputSchema uses keyword(s) this validator does not enforce: properties.s.minLength."
+    assert_output "Cannot validate arguments for unenforced: its inputSchema uses keyword(s) this validator does not enforce: properties.s.uniqueItems."
 }
 
 @test "validate_tool_arguments: an unenforced keyword inside a schema-valued additionalProperties is refused naming its path" {
-    _write_one_tool '{"type": "object", "additionalProperties": {"minLength": 1}}'
+    _write_one_tool '{"type": "object", "additionalProperties": {"uniqueItems": true}}'
     run validate_tool_arguments "one" '{"x": "abc"}'
     assert_failure 1
-    assert_output "Cannot validate arguments for one: its inputSchema uses keyword(s) this validator does not enforce: additionalProperties.minLength."
+    assert_output "Cannot validate arguments for one: its inputSchema uses keyword(s) this validator does not enforce: additionalProperties.uniqueItems."
 }
 
 @test "validate_tool_arguments: an anyOf nested in a property's oneOf branch is refused naming its path" {
@@ -967,6 +1176,68 @@ PATTERN_SHAPE="a string holding a valid regular expression"
     _assert_items_keyword_refused pattern '"("' "${PATTERN_SHAPE}"
 }
 
+LENGTH_SHAPE="a non-negative integer"
+
+@test "handle_tools_call: a false minLength is refused naming its path" {
+    _assert_property_keyword_refused minLength 'false' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a null minLength is refused naming its path" {
+    _assert_property_keyword_refused minLength 'null' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a true minLength is refused naming its path" {
+    _assert_property_keyword_refused minLength 'true' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a string minLength is refused naming its path" {
+    _assert_property_keyword_refused minLength '"1"' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a fractional minLength is refused naming its path" {
+    _assert_property_keyword_refused minLength '1.5' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a negative minLength is refused naming its path" {
+    _assert_property_keyword_refused minLength '-1' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a false maxLength is refused naming its path" {
+    _assert_property_keyword_refused maxLength 'false' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a null maxLength is refused naming its path" {
+    _assert_property_keyword_refused maxLength 'null' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a true maxLength is refused naming its path" {
+    _assert_property_keyword_refused maxLength 'true' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a string maxLength is refused naming its path" {
+    _assert_property_keyword_refused maxLength '"1"' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a fractional maxLength is refused naming its path" {
+    _assert_property_keyword_refused maxLength '1.5' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a negative maxLength is refused naming its path" {
+    _assert_property_keyword_refused maxLength '-1' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a wrong-typed minLength inside items is refused naming its path" {
+    _assert_items_keyword_refused minLength '"1"' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a wrong-typed maxLength inside a oneOf branch is refused naming its path" {
+    _assert_one_of_keyword_refused maxLength 'null' "${LENGTH_SHAPE}"
+}
+
+@test "handle_tools_call: a wrong-typed minLength inside a schema-valued additionalProperties is refused naming its path" {
+    _assert_shape_refused '{"type": "object", "additionalProperties": {"minLength": 1.5}}' "additionalProperties.minLength must be a non-negative integer"
+}
+
 @test "handle_tools_call: a false required is refused naming its path" {
     _assert_property_keyword_refused required 'false' "an array of strings"
 }
@@ -1117,7 +1388,7 @@ AP_SHAPE="a boolean or an object"
 # every keyword the schema would need the validator to enforce.
 @test "handle_tools_call: an unknown keyword beside a wrong-typed one answers the unenforced-keyword message" {
     local marker="${BATS_TEST_TMPDIR}/shape.ran"
-    write_fixture_files '{"tools": [{"name": "shape", "inputSchema": {"type": "object", "properties": {"x": {"minLength": 1, "required": false}}}}]}'
+    write_fixture_files '{"tools": [{"name": "shape", "inputSchema": {"type": "object", "properties": {"x": {"uniqueItems": true, "required": false}}}}]}'
     # Sentinel: the body must never run; marker proves it did not.
     tool_shape() { : > "${marker}"; }
 
@@ -1126,14 +1397,14 @@ AP_SHAPE="a boolean or an object"
     assert_success
     run jq -r '.result.isError, .result.content[0].text' <<< "${output}"
     assert_output "true
-Cannot validate arguments for shape: its inputSchema uses keyword(s) this validator does not enforce: properties.x.minLength."
+Cannot validate arguments for shape: its inputSchema uses keyword(s) this validator does not enforce: properties.x.uniqueItems."
     assert [ ! -e "${marker}" ]
 }
 
 # The unenforced-keyword walk does not descend into a wrong-typed position, so
 # an unknown keyword inside a tuple-form `items` array answers the shape message.
 @test "handle_tools_call: an unknown keyword inside a wrong-typed items answers the shape message" {
-    _assert_property_keyword_refused items '[{"minLength": 1}]' "an object"
+    _assert_property_keyword_refused items '[{"uniqueItems": true}]' "an object"
 }
 
 # --- validate_tool_arguments: well-typed keywords keep their behavior ---
@@ -1312,15 +1583,26 @@ _assert_rejects_non_object() {
 }
 
 @test "handle_tools_call: a schema using an unenforced keyword returns an isError result, not a dispatch" {
-    # Sentinel: the body must never run; tool_short_ran proves it did not.
-    tool_short() { touch "${BATS_TEST_TMPDIR}/tool_short_ran"; }
+    # Sentinel: the body must never run; tool_unenforced_ran proves it did not.
+    tool_unenforced() { touch "${BATS_TEST_TMPDIR}/tool_unenforced_ran"; }
     local params
-    params=$(jq -n -c '{name: "short", arguments: {s: "abc"}}')
+    params=$(jq -n -c '{name: "unenforced", arguments: {s: "abc"}}')
     run handle_tools_call 1 "$params"
     assert_success
     mcp_assert_tool_result "${output}" 1 true \
-        "Cannot validate arguments for short: its inputSchema uses keyword(s) this validator does not enforce: properties.s.minLength."
-    assert [ ! -e "${BATS_TEST_TMPDIR}/tool_short_ran" ]
+        "Cannot validate arguments for unenforced: its inputSchema uses keyword(s) this validator does not enforce: properties.s.uniqueItems."
+    assert [ ! -e "${BATS_TEST_TMPDIR}/tool_unenforced_ran" ]
+}
+
+@test "handle_tools_call: a length violation returns an isError result, not a dispatch" {
+    _write_one_tool '{"type": "object", "properties": {"s": {"type": "string", "minLength": 2}}}'
+    tool_one() { touch "${BATS_TEST_TMPDIR}/tool_one_ran"; }
+    local params
+    params=$(jq -n -c '{name: "one", arguments: {s: "a"}}')
+    run handle_tools_call 1 "$params"
+    assert_success
+    mcp_assert_tool_result "${output}" 1 true 'Invalid length(s): s="a" shorter than minLength 2.'
+    assert [ ! -e "${BATS_TEST_TMPDIR}/tool_one_ran" ]
 }
 
 @test "handle_tools_call: valid arguments are dispatched to the tool" {
